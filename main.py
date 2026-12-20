@@ -1,8 +1,8 @@
 """
 PyQt6 Desktop Application Entry Point for Gestor Presupuestario.
+Supports "Recordar sesión" auto-login and clean logout/account switching.
 """
 import sys
-import os
 from pathlib import Path
 
 # Fix path resolution for frozen exe and local execution
@@ -11,42 +11,78 @@ if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
 else:
     BASE_DIR = Path(__file__).resolve().parent
 
-# Make sure project directory is in python path
 sys.path.insert(0, str(BASE_DIR))
 
+from PyQt6.QtGui import QFont
 from PyQt6.QtWidgets import QApplication
-from PyQt6.QtCore import Qt
-from PyQt6.QtGui import QIcon, QFont
 
 # Initialize DB tables
-from db.database import create_tables, engine, Base
-import models.models
-Base.metadata.create_all(bind=engine)
-
-from ui.main_window import MainWindow
-from ui.login_dialog import LoginDialog
+from core.config import settings
 from core.updater import schedule_update_check
+from db.database import SessionLocal, create_tables
+import models.models  # noqa: F401
+
+create_tables()
+
+from services.auth_service import load_remembered_user
+from ui.login_dialog import LoginDialog
+from ui.main_window import MainWindow
+
+
+class AppController:
+    def __init__(self, app: QApplication):
+        self.app = app
+        self.window: MainWindow | None = None
+
+    def start(self) -> int:
+        schedule_update_check(None)
+
+        user = self._try_auto_login()
+        if user is None:
+            user = self._prompt_login()
+            if user is None:
+                return 0
+
+        self._open_main_window(user)
+        return self.app.exec()
+
+    def _try_auto_login(self):
+        db = SessionLocal()
+        try:
+            user = load_remembered_user(db)
+            if user is not None:
+                db.expunge(user)
+            return user
+        finally:
+            db.close()
+
+    def _prompt_login(self):
+        dlg = LoginDialog()
+        if dlg.exec() == LoginDialog.DialogCode.Accepted:
+            return dlg.authenticated_user
+        return None
+
+    def _open_main_window(self, user):
+        self.window = MainWindow(current_user=user)
+        self.window.logout_requested.connect(self._on_logout)
+        self.window.show()
+
+    def _on_logout(self):
+        user = self._prompt_login()
+        if user is not None:
+            self._open_main_window(user)
+        else:
+            self.app.quit()
 
 
 def main():
     app = QApplication(sys.argv)
-    app.setApplicationName("Gestor Presupuestario")
+    app.setApplicationName(settings.APP_DISPLAY_NAME)
     app.setStyle("Fusion")
+    app.setFont(QFont("Segoe UI", 10))
 
-    # Set modern default font
-    font = QFont("Segoe UI", 10)
-    app.setFont(font)
-
-    # Authentication flow
-    login_dialog = LoginDialog()
-    schedule_update_check(None)
-    if login_dialog.exec() == LoginDialog.DialogCode.Accepted:
-        current_user = login_dialog.authenticated_user
-        window = MainWindow(current_user=current_user)
-        window.show()
-        sys.exit(app.exec())
-    else:
-        sys.exit(0)
+    controller = AppController(app)
+    sys.exit(controller.start())
 
 
 if __name__ == "__main__":

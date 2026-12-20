@@ -8,9 +8,7 @@ block_cipher = None
 # Root path for standalone application
 app_dir = Path.cwd()
 
-datas = [
-    (str(app_dir / "data"), "data"),
-]
+datas = []
 
 hidden_imports = [
     "PyQt6",

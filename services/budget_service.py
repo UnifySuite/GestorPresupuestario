@@ -1,19 +1,18 @@
 """
-Budget service: CRUD and consumption metrics.
+Budget service: CRUD and 3-bucket analytics (Gasto Fijo / Gasto Personal / Ahorro)
+combined with PlannedExpense items and user's configured monthly income.
 """
-from datetime import date
-
-from core.exceptions import HTTPException, status
+from sqlalchemy import extract, func
 from sqlalchemy.orm import Session
-from sqlalchemy import func, extract
 
-from models.models import Budget, Transaction, Account, User
-from schemas.schemas import BudgetCreate, BudgetUpdate, BudgetSummary
+from core.exceptions import HTTPException
+from models.models import Account, Budget, Transaction, User
+from schemas.schemas import BudgetCreate, BudgetSummary, BudgetUpdate
+from services.planned_expense_service import get_planned_totals
 
 
 def create_budget(db: Session, user: User, data: BudgetCreate) -> Budget:
     """Create or update a budget for a category/month/year."""
-    # Check if one already exists for this slot
     existing = (
         db.query(Budget)
         .filter(
@@ -47,7 +46,6 @@ def create_budget(db: Session, user: User, data: BudgetCreate) -> Budget:
 
 
 def get_budgets(db: Session, user_id: int, year: int | None = None, month: int | None = None) -> list[Budget]:
-    """Get budgets, optionally filtered by year/month."""
     query = db.query(Budget).filter(Budget.user_id == user_id)
     if year:
         query = query.filter(Budget.year == year)
@@ -57,7 +55,6 @@ def get_budgets(db: Session, user_id: int, year: int | None = None, month: int |
 
 
 def update_budget(db: Session, user_id: int, budget_id: int, data: BudgetUpdate) -> Budget:
-    """Update budget limits."""
     budget = (
         db.query(Budget)
         .filter(Budget.id == budget_id, Budget.user_id == user_id)
@@ -76,7 +73,7 @@ def update_budget(db: Session, user_id: int, budget_id: int, data: BudgetUpdate)
 
 
 def _get_spent(db: Session, user_id: int, category: str, year: int, month: int | None = None) -> float:
-    """Calculate total spent for a category in a given period."""
+    """Calculate total classified EXPENSE for a budget bucket in a given period."""
     query = (
         db.query(func.coalesce(func.sum(Transaction.amount), 0.0))
         .join(Account)
@@ -90,31 +87,47 @@ def _get_spent(db: Session, user_id: int, category: str, year: int, month: int |
     )
     if month is not None:
         query = query.filter(extract("month", Transaction.transaction_date) == month)
-    return float(query.scalar())
+    return float(query.scalar() or 0.0)
 
 
 def get_budget_summary(db: Session, user_id: int, year: int, month: int) -> list[BudgetSummary]:
-    """Get budget consumption summaries for a given month."""
-    budgets = get_budgets(db, user_id, year=year, month=month)
+    """
+    Return the 3-bucket summary (FIXED, PERSONAL, SAVINGS) for the given month.
+    Uses explicit Budget monthly_limit if set, otherwise falls back to the sum of active
+    PlannedExpense items in that bucket. Also computes % of monthly_income.
+    """
+    user = db.query(User).filter(User.id == user_id).first()
+    salary = float(user.monthly_income or 0.0) if user else 0.0
 
-    summaries = []
-    for budget in budgets:
-        spent_month = _get_spent(db, user_id, budget.category, year, month)
-        spent_year = _get_spent(db, user_id, budget.category, year)
+    budgets = {b.category: b for b in get_budgets(db, user_id, year=year, month=month)}
+    planned = get_planned_totals(db, user_id)
 
-        month_pct = (spent_month / budget.monthly_limit * 100) if budget.monthly_limit > 0 else 0
-        year_pct = None
-        if budget.annual_limit and budget.annual_limit > 0:
-            year_pct = spent_year / budget.annual_limit * 100
+    summaries: list[BudgetSummary] = []
+    for cat in ("FIXED", "PERSONAL", "SAVINGS"):
+        b = budgets.get(cat)
+        planned_amt = float(planned.get(cat, 0.0))
+        monthly_limit = float(b.monthly_limit) if (b and b.monthly_limit > 0) else planned_amt
+        annual_limit = b.annual_limit if b else None
 
-        summaries.append(BudgetSummary(
-            category=budget.category,
-            monthly_limit=budget.monthly_limit,
-            annual_limit=budget.annual_limit,
-            spent_this_month=spent_month,
-            spent_this_year=spent_year,
-            month_progress_pct=round(month_pct, 1),
-            year_progress_pct=round(year_pct, 1) if year_pct is not None else None,
-        ))
+        spent_month = _get_spent(db, user_id, cat, year, month)
+        spent_year = _get_spent(db, user_id, cat, year)
+
+        month_pct = (spent_month / monthly_limit * 100.0) if monthly_limit > 0 else 0.0
+        year_pct = (spent_year / annual_limit * 100.0) if (annual_limit and annual_limit > 0) else None
+        salary_pct = (spent_month / salary * 100.0) if salary > 0 else 0.0
+
+        summaries.append(
+            BudgetSummary(
+                category=cat,
+                monthly_limit=round(monthly_limit, 2),
+                planned_amount=round(planned_amt, 2),
+                annual_limit=annual_limit,
+                spent_this_month=round(spent_month, 2),
+                spent_this_year=round(spent_year, 2),
+                month_progress_pct=round(month_pct, 1),
+                year_progress_pct=round(year_pct, 1) if year_pct is not None else None,
+                salary_pct=round(salary_pct, 1),
+            )
+        )
 
     return summaries

@@ -1,19 +1,20 @@
 """
-Pydantic schemas for request/response validation.
+Pydantic schemas for validation across services and UI.
 """
 from datetime import date, datetime
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, Field
 
 
 # ═══════════════════════════════════════════════════════════════════════════
-# Auth
+# Auth & User
 # ═══════════════════════════════════════════════════════════════════════════
 class UserRegister(BaseModel):
     email: str = Field(..., min_length=5)
     username: str = Field(..., min_length=2, max_length=50)
-    password: str = Field(..., min_length=6)
-    currency_code: str = Field(default="USD", max_length=3)
-    locale: str = Field(default="en-US", max_length=10)
+    password: str = Field(..., min_length=4)
+    currency_code: str = Field(default="CLP", max_length=3)
+    locale: str = Field(default="es-CL", max_length=10)
+    monthly_income: float = Field(default=0.0, ge=0)
 
 
 class UserLogin(BaseModel):
@@ -27,6 +28,7 @@ class UserRead(BaseModel):
     username: str
     currency_code: str
     locale: str
+    monthly_income: float = 0.0
     created_at: datetime
 
     class Config:
@@ -40,21 +42,29 @@ class TokenResponse(BaseModel):
 
 
 # ═══════════════════════════════════════════════════════════════════════════
-# Account
+# Account / Card (Tarjeta / Cuenta)
 # ═══════════════════════════════════════════════════════════════════════════
 class AccountCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=100)
-    type: str = Field(default="checking")  # checking|vista|rut|savings|wallet|credit
+    type: str = Field(default="checking")  # checking|vista|rut|savings|wallet|credit|cash
+    institution: str | None = None
+    last4: str | None = Field(default=None, max_length=4)
+    email_keywords: str | None = None
     initial_balance: float = Field(default=0.0)
-    currency_code: str | None = None  # inherits from user if null
-    icon: str = Field(default="wallet")
+    balance_anchor_at: datetime | None = None
+    currency_code: str | None = None
+    icon: str = Field(default="")
     color: str = Field(default="#6366f1")
 
 
 class AccountUpdate(BaseModel):
     name: str | None = None
     type: str | None = None
+    institution: str | None = None
+    last4: str | None = None
+    email_keywords: str | None = None
     initial_balance: float | None = None
+    balance_anchor_at: datetime | None = None
     icon: str | None = None
     color: str | None = None
 
@@ -64,7 +74,11 @@ class AccountRead(BaseModel):
     user_id: int
     name: str
     type: str
+    institution: str | None = None
+    last4: str | None = None
+    email_keywords: str | None = None
     initial_balance: float
+    balance_anchor_at: datetime | None = None
     current_balance: float
     currency_code: str
     icon: str | None
@@ -77,54 +91,102 @@ class AccountRead(BaseModel):
 
 
 # ═══════════════════════════════════════════════════════════════════════════
-# Transaction
+# Category Tag (Etiquetas, máx 3 por movimiento)
+# ═══════════════════════════════════════════════════════════════════════════
+class CategoryTagCreate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=60)
+    default_group: str = Field(default="PERSONAL")  # FIXED | PERSONAL | SAVINGS
+    icon: str = Field(default="")
+    color: str = Field(default="#6366f1")
+
+
+class CategoryTagRead(BaseModel):
+    id: int
+    user_id: int
+    name: str
+    default_group: str
+    icon: str | None
+    color: str | None
+    is_default: bool
+
+    class Config:
+        from_attributes = True
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# Transaction (Movimientos)
 # ═══════════════════════════════════════════════════════════════════════════
 class TransactionCreate(BaseModel):
     account_id: int
-    type: str  # INCOME | EXPENSE
+    type: str = Field(default="EXPENSE")  # INCOME | EXPENSE | NEUTRAL
     amount: float = Field(..., gt=0)
     description: str = Field(..., min_length=1)
     transaction_date: date | None = None
+    occurred_at: datetime | None = None
+    status: str | None = None             # Optional override: PENDING | CLASSIFIED
+    category: str | None = None           # FIXED | PERSONAL | SAVINGS | DEPOSIT | None
+    tag_ids: list[int] = Field(default_factory=list)
+    notes: str | None = None
+    source_email: str | None = None
+    source_message_id: str | None = None
+    raw_description: str | None = None
 
 
 class TransactionClassify(BaseModel):
-    category: str  # FIXED | PERSONAL | SAVINGS | TRANSFER | DEPOSIT
+    tx_type: str                          # INCOME | EXPENSE | NEUTRAL | TRANSFER
+    budget_group: str | None = None       # FIXED | PERSONAL | SAVINGS | None
+    tag_ids: list[int] = Field(default_factory=list)  # max 3
+    account_id: int | None = None         # Optional card correction
+    target_account_id: int | None = None  # Required when converting to internal TRANSFER
+    transfer_direction: str = Field(default="OUT")  # OUT (account->target) | IN (target->account)
+    description: str | None = None
 
 
-class TransactionReassign(BaseModel):
-    account_id: int
+class TransactionUpdate(BaseModel):
+    account_id: int | None = None
+    type: str | None = None
+    amount: float | None = Field(default=None, gt=0)
+    description: str | None = None
+    category: str | None = None
+    tag_ids: list[int] | None = None
+    transaction_date: date | None = None
+    occurred_at: datetime | None = None
+    notes: str | None = None
 
 
 class TransferCreate(BaseModel):
     from_account_id: int
     to_account_id: int
     amount: float = Field(..., gt=0)
-    description: str = Field(default="Transferencia interna")
+    description: str = Field(default="Transferencia entre mis tarjetas")
     transaction_date: date | None = None
+    occurred_at: datetime | None = None
+    tag_ids: list[int] = Field(default_factory=list)
 
 
-class TransactionRead(BaseModel):
-    id: int
-    account_id: int
-    type: str
-    status: str
-    category: str | None
-    amount: float
-    description: str
-    raw_description: str | None
-    linked_transaction_id: int | None
-    budget_id: int | None
-    rule_id: int | None
-    transaction_date: date
-    created_at: datetime
-    updated_at: datetime | None
+# ═══════════════════════════════════════════════════════════════════════════
+# Planned Expense (Plan de Gastos: Fijo / Personal / Ahorro)
+# ═══════════════════════════════════════════════════════════════════════════
+class PlannedExpenseCreate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=120)
+    group: str = Field(default="FIXED")  # FIXED | PERSONAL | SAVINGS
+    estimated_amount: float = Field(..., ge=0)
+    due_day: int | None = Field(default=None, ge=1, le=31)
+    due_date: date | None = None
+    account_id: int | None = None
+    notes: str | None = None
+    is_active: bool = True
 
-    # Nested account name for display
-    account_name: str | None = None
-    account_color: str | None = None
 
-    class Config:
-        from_attributes = True
+class PlannedExpenseUpdate(BaseModel):
+    name: str | None = None
+    group: str | None = None
+    estimated_amount: float | None = Field(default=None, ge=0)
+    due_day: int | None = Field(default=None, ge=1, le=31)
+    due_date: date | None = None
+    account_id: int | None = None
+    notes: str | None = None
+    is_active: bool | None = None
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -143,30 +205,17 @@ class BudgetUpdate(BaseModel):
     annual_limit: float | None = None
 
 
-class BudgetRead(BaseModel):
-    id: int
-    user_id: int
-    category: str
-    monthly_limit: float
-    annual_limit: float | None
-    year: int
-    month: int
-    created_at: datetime
-    updated_at: datetime | None
-
-    class Config:
-        from_attributes = True
-
-
 class BudgetSummary(BaseModel):
     """Budget consumption summary for a given period."""
     category: str
     monthly_limit: float
-    annual_limit: float | None
+    planned_amount: float = 0.0
+    annual_limit: float | None = None
     spent_this_month: float
     spent_this_year: float
-    month_progress_pct: float  # 0-100
-    year_progress_pct: float | None  # 0-100
+    month_progress_pct: float
+    year_progress_pct: float | None = None
+    salary_pct: float = 0.0
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -186,85 +235,38 @@ class RuleUpdate(BaseModel):
     priority: int | None = None
 
 
-class RuleRead(BaseModel):
-    id: int
-    user_id: int
-    keyword: str
-    category: str
-    is_active: bool
-    priority: int
-    created_at: datetime
-
-    class Config:
-        from_attributes = True
-
-
 # ═══════════════════════════════════════════════════════════════════════════
-# Dashboard Metrics
-# ═══════════════════════════════════════════════════════════════════════════
-class DashboardMetrics(BaseModel):
-    total_balance: float
-    liquid_balance: float = 0.0          # Liquidez real (excluyendo tarjetas de crédito y cuentas de ahorro bloqueadas)
-    pending_amount: float = 0.0          # Monto total en movimientos pendientes de clasificar
-    total_income_month: float
-    total_expenses_month: float
-    pending_count: int
-    budget_summaries: list[BudgetSummary]
-    accounts_count: int
-    currency_code: str
-    currency_symbol: str
-    active_installments_monthly: float = 0.0  # Compromiso mensual estimado en cuotas
-
-
-# ═══════════════════════════════════════════════════════════════════════════
-# Installment (Cuotas)
+# Installment / Debt (Deudas)
 # ═══════════════════════════════════════════════════════════════════════════
 class InstallmentCreate(BaseModel):
     account_id: int | None = None
     description: str = Field(..., min_length=1, max_length=200)
+    creditor: str | None = None
     total_amount: float = Field(..., gt=0)
-    installment_amount: float | None = None  # Si es null, se calcula total_amount / total_installments
+    installment_amount: float | None = None
     total_installments: int = Field(..., gt=0)
     paid_installments: int = Field(default=0, ge=0)
     start_date: date | None = None
+    payment_day: int | None = Field(default=None, ge=1, le=31)
+    next_due_date: date | None = None
     category: str = Field(default="PERSONAL")
+    notes: str | None = None
 
 
 class InstallmentUpdate(BaseModel):
     account_id: int | None = None
     description: str | None = None
+    creditor: str | None = None
     total_amount: float | None = None
     installment_amount: float | None = None
     total_installments: int | None = None
     paid_installments: int | None = None
     start_date: date | None = None
+    payment_day: int | None = Field(default=None, ge=1, le=31)
+    next_due_date: date | None = None
     category: str | None = None
+    notes: str | None = None
     status: str | None = None
-
-
-class InstallmentRead(BaseModel):
-    id: int
-    user_id: int
-    account_id: int | None
-    account_name: str | None = None
-    account_color: str | None = None
-    description: str
-    total_amount: float
-    installment_amount: float
-    total_installments: int
-    paid_installments: int
-    remaining_installments: int
-    paid_amount: float
-    remaining_amount: float
-    progress_pct: float
-    start_date: date
-    category: str
-    status: str
-    created_at: datetime
-    updated_at: datetime | None
-
-    class Config:
-        from_attributes = True
 
 
 class InstallmentSummary(BaseModel):
@@ -273,16 +275,3 @@ class InstallmentSummary(BaseModel):
     monthly_commitment: float
     active_count: int
     completed_count: int
-
-
-# ═══════════════════════════════════════════════════════════════════════════
-# Currency
-# ═══════════════════════════════════════════════════════════════════════════
-class CurrencyRead(BaseModel):
-    code: str
-    name: str
-    symbol: str
-    decimals: int
-    locale: str
-    flag: str
-    country: str

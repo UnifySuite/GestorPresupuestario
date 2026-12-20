@@ -1,21 +1,28 @@
 """
-Installment service: CRUD operations, progress calculations, and summaries.
+Installment / Debt service: CRUD operations, payment dates, progress calculations,
+and optional automatic expense registration on installment payment.
 """
 from datetime import date
-from core.exceptions import HTTPException, status
-from sqlalchemy.orm import Session
-from sqlalchemy import func
+from dateutil.relativedelta import relativedelta
+from sqlalchemy.orm import Session, joinedload
 
-from models.models import Installment, Account, User
-from schemas.schemas import InstallmentCreate, InstallmentUpdate, InstallmentSummary
+from core.exceptions import HTTPException
+from models.models import Account, CategoryTag, Installment, User
+from schemas.schemas import (
+    InstallmentCreate,
+    InstallmentSummary,
+    InstallmentUpdate,
+    TransactionCreate,
+)
+from services import transaction_service
 
 
 def _enrich_installment(inst: Installment) -> dict:
-    """Enrich installment model with calculated fields for response."""
+    """Enrich debt/installment ORM object with calculated fields."""
     remaining_inst = max(0, inst.total_installments - inst.paid_installments)
     paid_amt = min(inst.total_amount, inst.paid_installments * inst.installment_amount)
     remaining_amt = max(0.0, inst.total_amount - paid_amt)
-    pct = (inst.paid_installments / inst.total_installments * 100) if inst.total_installments > 0 else 100.0
+    pct = (inst.paid_installments / inst.total_installments * 100.0) if inst.total_installments > 0 else 100.0
 
     return {
         "id": inst.id,
@@ -24,6 +31,7 @@ def _enrich_installment(inst: Installment) -> dict:
         "account_name": inst.account.name if inst.account else None,
         "account_color": inst.account.color if inst.account else None,
         "description": inst.description,
+        "creditor": inst.creditor,
         "total_amount": inst.total_amount,
         "installment_amount": inst.installment_amount,
         "total_installments": inst.total_installments,
@@ -33,7 +41,10 @@ def _enrich_installment(inst: Installment) -> dict:
         "remaining_amount": round(remaining_amt, 2),
         "progress_pct": round(min(100.0, pct), 1),
         "start_date": inst.start_date,
+        "payment_day": inst.payment_day,
+        "next_due_date": inst.next_due_date,
         "category": inst.category,
+        "notes": inst.notes,
         "status": inst.status,
         "created_at": inst.created_at,
         "updated_at": inst.updated_at,
@@ -41,8 +52,7 @@ def _enrich_installment(inst: Installment) -> dict:
 
 
 def create_installment(db: Session, user: User, data: InstallmentCreate) -> dict:
-    """Create a new installment tracker."""
-    # Check account if provided
+    """Create a new debt / installment tracker."""
     if data.account_id:
         acc = (
             db.query(Account)
@@ -50,26 +60,39 @@ def create_installment(db: Session, user: User, data: InstallmentCreate) -> dict
             .first()
         )
         if not acc:
-            raise HTTPException(status_code=404, detail="Cuenta no encontrada")
+            raise HTTPException(status_code=404, detail="Tarjeta no encontrada.")
 
-    # Calculate installment amount if omitted
     inst_amount = data.installment_amount
     if not inst_amount or inst_amount <= 0:
         inst_amount = round(data.total_amount / data.total_installments, 2)
 
     paid = min(data.paid_installments, data.total_installments)
     status_val = "COMPLETED" if paid >= data.total_installments else "ACTIVE"
+    start_dt = data.start_date or date.today()
+
+    next_due = data.next_due_date
+    if next_due is None and data.payment_day and status_val == "ACTIVE":
+        today = date.today()
+        day = min(data.payment_day, 28)
+        candidate = date(today.year, today.month, day)
+        if candidate < today:
+            candidate = candidate + relativedelta(months=1)
+        next_due = candidate
 
     installment = Installment(
         user_id=user.id,
         account_id=data.account_id,
-        description=data.description,
-        total_amount=data.total_amount,
-        installment_amount=inst_amount,
-        total_installments=data.total_installments,
-        paid_installments=paid,
-        start_date=data.start_date or date.today(),
-        category=data.category or "PERSONAL",
+        description=data.description.strip(),
+        creditor=(data.creditor or "").strip() or None,
+        total_amount=float(data.total_amount),
+        installment_amount=float(inst_amount),
+        total_installments=int(data.total_installments),
+        paid_installments=int(paid),
+        start_date=start_dt,
+        payment_day=data.payment_day,
+        next_due_date=next_due,
+        category=(data.category or "PERSONAL").upper(),
+        notes=(data.notes or "").strip() or None,
         status=status_val,
     )
     db.add(installment)
@@ -79,63 +102,77 @@ def create_installment(db: Session, user: User, data: InstallmentCreate) -> dict
 
 
 def get_installments(db: Session, user_id: int, status_filter: str | None = None) -> list[dict]:
-    """List installments for a user."""
-    query = db.query(Installment).filter(Installment.user_id == user_id)
+    query = (
+        db.query(Installment)
+        .options(joinedload(Installment.account))
+        .filter(Installment.user_id == user_id)
+    )
     if status_filter:
         query = query.filter(Installment.status == status_filter.upper())
-    installments = query.order_by(Installment.status.asc(), Installment.created_at.desc()).all()
+    installments = query.order_by(
+        Installment.status.asc(),
+        Installment.next_due_date.asc().nullslast(),
+        Installment.created_at.desc(),
+    ).all()
     return [_enrich_installment(i) for i in installments]
 
 
 def get_installment(db: Session, user_id: int, installment_id: int) -> dict:
-    """Get single installment."""
     inst = (
         db.query(Installment)
+        .options(joinedload(Installment.account))
         .filter(Installment.id == installment_id, Installment.user_id == user_id)
         .first()
     )
     if not inst:
-        raise HTTPException(status_code=404, detail="Cuota no encontrada")
+        raise HTTPException(status_code=404, detail="Deuda no encontrada.")
     return _enrich_installment(inst)
 
 
 def update_installment(db: Session, user_id: int, installment_id: int, data: InstallmentUpdate) -> dict:
-    """Update an installment."""
     inst = (
         db.query(Installment)
         .filter(Installment.id == installment_id, Installment.user_id == user_id)
         .first()
     )
     if not inst:
-        raise HTTPException(status_code=404, detail="Cuota no encontrada")
+        raise HTTPException(status_code=404, detail="Deuda no encontrada.")
 
     if data.account_id is not None:
         if data.account_id > 0:
             acc = db.query(Account).filter(Account.id == data.account_id, Account.user_id == user_id).first()
             if not acc:
-                raise HTTPException(status_code=404, detail="Cuenta no encontrada")
+                raise HTTPException(status_code=404, detail="Tarjeta no encontrada.")
             inst.account_id = data.account_id
         else:
             inst.account_id = None
 
     if data.description is not None:
-        inst.description = data.description
+        inst.description = data.description.strip()
+    if data.creditor is not None:
+        inst.creditor = data.creditor.strip() or None
     if data.total_amount is not None:
-        inst.total_amount = data.total_amount
+        inst.total_amount = float(data.total_amount)
     if data.total_installments is not None:
-        inst.total_installments = data.total_installments
+        inst.total_installments = int(data.total_installments)
     if data.installment_amount is not None:
-        inst.installment_amount = data.installment_amount
+        inst.installment_amount = float(data.installment_amount)
     elif data.total_amount is not None or data.total_installments is not None:
-        inst.installment_amount = round(inst.total_amount / inst.total_installments, 2)
+        inst.installment_amount = round(inst.total_amount / max(1, inst.total_installments), 2)
 
     if data.paid_installments is not None:
-        inst.paid_installments = max(0, min(data.paid_installments, inst.total_installments))
+        inst.paid_installments = max(0, min(int(data.paid_installments), inst.total_installments))
 
     if data.start_date is not None:
         inst.start_date = data.start_date
+    if data.payment_day is not None:
+        inst.payment_day = data.payment_day if data.payment_day > 0 else None
+    if data.next_due_date is not None:
+        inst.next_due_date = data.next_due_date
     if data.category is not None:
-        inst.category = data.category
+        inst.category = data.category.upper()
+    if data.notes is not None:
+        inst.notes = data.notes.strip() or None
 
     if data.status is not None:
         inst.status = data.status.upper()
@@ -147,41 +184,72 @@ def update_installment(db: Session, user_id: int, installment_id: int, data: Ins
     return _enrich_installment(inst)
 
 
-def increment_installment(db: Session, user_id: int, installment_id: int) -> dict:
-    """Convenience method to register 1 more paid installment."""
+def increment_installment(
+    db: Session,
+    user_id: int,
+    installment_id: int,
+    record_expense: bool = False,
+    account_id: int | None = None,
+) -> dict:
+    """
+    Register 1 paid installment. Advances next_due_date by 1 month.
+    If record_expense=True and a card/account is available, also records the classified EXPENSE.
+    """
     inst = (
         db.query(Installment)
         .filter(Installment.id == installment_id, Installment.user_id == user_id)
         .first()
     )
     if not inst:
-        raise HTTPException(status_code=404, detail="Cuota no encontrada")
+        raise HTTPException(status_code=404, detail="Deuda no encontrada.")
 
     if inst.paid_installments < inst.total_installments:
         inst.paid_installments += 1
         if inst.paid_installments >= inst.total_installments:
             inst.status = "COMPLETED"
+            inst.next_due_date = None
+        elif inst.next_due_date:
+            inst.next_due_date = inst.next_due_date + relativedelta(months=1)
         db.commit()
         db.refresh(inst)
+
+        target_acc_id = account_id or inst.account_id
+        if record_expense and target_acc_id:
+            user = db.query(User).filter(User.id == user_id).first()
+            if user:
+                debt_tag = (
+                    db.query(CategoryTag)
+                    .filter(CategoryTag.user_id == user_id, CategoryTag.name.ilike("%Deuda%"))
+                    .first()
+                )
+                tx_data = TransactionCreate(
+                    account_id=target_acc_id,
+                    type="EXPENSE",
+                    amount=inst.installment_amount,
+                    description=f"Cuota {inst.paid_installments}/{inst.total_installments} - {inst.description}",
+                    transaction_date=date.today(),
+                    status="CLASSIFIED",
+                    category=inst.category or "FIXED",
+                    tag_ids=[debt_tag.id] if debt_tag else [],
+                )
+                transaction_service.ingest_transaction(db, user, tx_data)
 
     return _enrich_installment(inst)
 
 
 def delete_installment(db: Session, user_id: int, installment_id: int) -> None:
-    """Delete an installment tracker."""
     inst = (
         db.query(Installment)
         .filter(Installment.id == installment_id, Installment.user_id == user_id)
         .first()
     )
     if not inst:
-        raise HTTPException(status_code=404, detail="Cuota no encontrada")
+        raise HTTPException(status_code=404, detail="Deuda no encontrada.")
     db.delete(inst)
     db.commit()
 
 
 def get_installment_summary(db: Session, user_id: int) -> InstallmentSummary:
-    """Calculate aggregated stats for user installments."""
     items = db.query(Installment).filter(Installment.user_id == user_id).all()
 
     total_active_debt = 0.0
