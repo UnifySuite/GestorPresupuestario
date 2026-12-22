@@ -316,6 +316,11 @@ class MainWindow(QMainWindow):
                 self.close()
                 return
             self._reload_user()
+            if dlg.data_imported:
+                self._update_badges()
+                current = self.stack.currentWidget()
+                if current and hasattr(current, "refresh"):
+                    current.refresh()
             if dlg.status_message:
                 self.show_toast(dlg.status_message)
 

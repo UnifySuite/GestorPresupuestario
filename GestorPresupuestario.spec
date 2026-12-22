@@ -27,6 +27,7 @@ hidden_imports = [
     "pydantic.deprecated",
     "pydantic.deprecated.decorator",
     "email_validator",
+    "openpyxl",
 ]
 hidden_imports += collect_submodules("pydantic")
 hidden_imports += collect_submodules("models")

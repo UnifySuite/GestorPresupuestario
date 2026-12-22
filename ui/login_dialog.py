@@ -7,6 +7,9 @@ Includes:
 - Recovery-code PIN reset ("¿Olvidaste tu PIN?")
 - In-account ProfileSettingsDialog (remember controls, Change PIN, Recovery Code, Delete Profile)
 """
+from datetime import date
+import re
+
 from PyQt6.QtCore import QRectF, QSize, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
 from PyQt6.QtWidgets import (
@@ -16,6 +19,7 @@ from PyQt6.QtWidgets import (
     QComboBox,
     QDialog,
     QDoubleSpinBox,
+    QFileDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -48,6 +52,12 @@ from services.auth_service import (
     set_profile_login_visibility,
     verify_profile_pin,
     verify_username_pin,
+)
+from services.export_service import (
+    export_user_backup_json,
+    export_user_csv,
+    export_user_excel,
+    import_user_backup_json,
 )
 from ui.animations import AnimatedStack, FlowLayout
 from ui.styles import get_palette, get_stylesheet, load_theme_mode
@@ -1232,11 +1242,12 @@ class ProfileSettingsDialog(QDialog):
         self.user_id = user.id
         self.username = user.username
         self.profile_deleted = False
+        self.data_imported = False
         self.status_message = ""
 
         self.setWindowTitle(f"Mi perfil — {user.username}")
-        self.setMinimumWidth(460)
-        self.resize(480, 520)
+        self.setMinimumWidth(480)
+        self.resize(510, 580)
         self.setStyleSheet(get_stylesheet(load_theme_mode()))
         self.setWindowFlags(self.windowFlags() & ~Qt.WindowType.WindowContextHelpButtonHint)
 
@@ -1321,7 +1332,57 @@ class ProfileSettingsDialog(QDialog):
         sec_lay.addWidget(sec_btns_w)
         bl.addWidget(c_sec)
 
-        # Card 3: Danger Zone (only inside signed-in profile)
+        # Card 3: Backup & Export (JSON / Excel / CSV)
+        c_exp = QFrame()
+        c_exp.setObjectName("card")
+        exp_lay = QVBoxLayout(c_exp)
+        exp_lay.setContentsMargins(16, 14, 16, 14)
+        exp_lay.setSpacing(10)
+
+        lbl_exp = QLabel("Respaldo y exportación")
+        lbl_exp.setObjectName("section_title")
+        exp_lay.addWidget(lbl_exp)
+
+        lbl_exp_sub = QLabel(
+            "Guarda o restaura una copia de esta cuenta (JSON), o exporta reportes en Excel y CSV."
+        )
+        lbl_exp_sub.setObjectName("subtitle")
+        lbl_exp_sub.setWordWrap(True)
+        exp_lay.addWidget(lbl_exp_sub)
+
+        exp_btns_w = QWidget()
+        exp_btns_w.setObjectName("clear_panel")
+        exp_btns = FlowLayout(exp_btns_w, h_spacing=8, v_spacing=8)
+
+        btn_exp_json = QPushButton("Exportar respaldo (.json)")
+        btn_exp_json.setObjectName("btn_primary")
+        btn_exp_json.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        btn_exp_json.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_exp_json.clicked.connect(self._export_backup_json)
+        exp_btns.addWidget(btn_exp_json)
+
+        btn_imp_json = QPushButton("Importar respaldo (.json)")
+        btn_imp_json.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        btn_imp_json.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_imp_json.clicked.connect(self._import_backup_json)
+        exp_btns.addWidget(btn_imp_json)
+
+        btn_exp_xlsx = QPushButton("Exportar Excel (.xlsx)")
+        btn_exp_xlsx.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        btn_exp_xlsx.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_exp_xlsx.clicked.connect(self._export_excel)
+        exp_btns.addWidget(btn_exp_xlsx)
+
+        btn_exp_csv = QPushButton("Exportar CSV (.csv)")
+        btn_exp_csv.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        btn_exp_csv.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_exp_csv.clicked.connect(self._export_csv)
+        exp_btns.addWidget(btn_exp_csv)
+
+        exp_lay.addWidget(exp_btns_w)
+        bl.addWidget(c_exp)
+
+        # Card 4: Danger Zone (only inside signed-in profile)
         c_del = QFrame()
         c_del.setObjectName("card")
         del_lay = QVBoxLayout(c_del)
@@ -1486,3 +1547,112 @@ class ProfileSettingsDialog(QDialog):
 
         self.profile_deleted = True
         self.accept()
+
+    def _safe_slug(self) -> str:
+        return re.sub(r"[^a-z0-9]+", "_", self.username.lower()).strip("_") or "perfil"
+
+    def _export_backup_json(self):
+        default_name = f"respaldo_{self._safe_slug()}_{date.today().isoformat()}.json"
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Exportar respaldo de cuenta", default_name, "Respaldo JSON (*.json)"
+        )
+        if not path:
+            return
+        db = SessionLocal()
+        try:
+            stats = export_user_backup_json(db, self.user_id, path)
+            self.status_message = "Respaldo JSON exportado"
+            QMessageBox.information(
+                self,
+                "Respaldo exportado",
+                f"Se guardó el respaldo de '{self.username}':\n"
+                f"• {stats['accounts']} tarjeta(s)\n"
+                f"• {stats['transactions']} movimiento(s)\n"
+                f"• {stats['planned_expenses']} gasto(s) planificados\n"
+                f"• {stats['installments']} deuda(s)",
+            )
+        except Exception as e:
+            QMessageBox.critical(self, "Error", f"No se pudo exportar el respaldo: {e}")
+        finally:
+            db.close()
+
+    def _import_backup_json(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Importar respaldo de cuenta", "", "Respaldo JSON (*.json)"
+        )
+        if not path:
+            return
+        reply = QMessageBox.question(
+            self,
+            "Confirmar importación",
+            f"Esto reemplazará las tarjetas, movimientos, categorías, deudas y plan de gastos "
+            f"actuales de '{self.username}' con los del respaldo.\n\n"
+            "Tu PIN, código de recuperación y correos IMAP vinculados se conservarán.\n\n"
+            "¿Deseas continuar?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+
+        db = SessionLocal()
+        try:
+            stats = import_user_backup_json(db, self.user_id, path)
+            self.data_imported = True
+            self.status_message = "Respaldo importado correctamente"
+            QMessageBox.information(
+                self,
+                "Respaldo importado",
+                f"Datos restaurados en '{self.username}':\n"
+                f"• {stats['accounts']} tarjeta(s)\n"
+                f"• {stats['transactions']} movimiento(s)\n"
+                f"• {stats['planned_expenses']} gasto(s) planificados\n"
+                f"• {stats['installments']} deuda(s)",
+            )
+        except HTTPException as e:
+            QMessageBox.warning(self, "Atención", e.detail)
+        except Exception as e:
+            QMessageBox.critical(self, "Error", f"No se pudo importar el respaldo: {e}")
+        finally:
+            db.close()
+
+    def _export_excel(self):
+        default_name = f"presupuesto_{self._safe_slug()}_{date.today().isoformat()}.xlsx"
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Exportar a Excel", default_name, "Libro de Excel (*.xlsx)"
+        )
+        if not path:
+            return
+        db = SessionLocal()
+        try:
+            stats = export_user_excel(db, self.user_id, path)
+            self.status_message = "Archivo Excel exportado"
+            QMessageBox.information(
+                self,
+                "Excel exportado",
+                f"Libro Excel generado con {stats['transactions']} movimiento(s) y {stats['accounts']} tarjeta(s).",
+            )
+        except Exception as e:
+            QMessageBox.critical(self, "Error", f"No se pudo exportar a Excel: {e}")
+        finally:
+            db.close()
+
+    def _export_csv(self):
+        default_name = f"movimientos_{self._safe_slug()}_{date.today().isoformat()}.csv"
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Exportar movimientos a CSV", default_name, "Archivo CSV (*.csv)"
+        )
+        if not path:
+            return
+        db = SessionLocal()
+        try:
+            count = export_user_csv(db, self.user_id, path)
+            self.status_message = "Archivo CSV exportado"
+            QMessageBox.information(
+                self,
+                "CSV exportado",
+                f"Se exportaron {count} movimiento(s) en formato CSV.",
+            )
+        except Exception as e:
+            QMessageBox.critical(self, "Error", f"No se pudo exportar a CSV: {e}")
+        finally:
+            db.close()
