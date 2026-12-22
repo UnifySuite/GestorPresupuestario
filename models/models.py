@@ -52,6 +52,8 @@ class User(Base):
     currency_code = Column(String(3), nullable=False, default="CLP")
     locale = Column(String(10), nullable=False, default="es-CL")
     monthly_income = Column(Float, nullable=False, default=0.0)  # Sueldo o ganancia mensual
+    show_in_login = Column(Boolean, nullable=False, default=True)  # Mostrar en la lista rápida de acceso
+    recovery_code_hash = Column(String, nullable=True)  # Hash bcrypt del código de recuperación local
     created_at = Column(DateTime, default=_utcnow)
 
     # Relationships

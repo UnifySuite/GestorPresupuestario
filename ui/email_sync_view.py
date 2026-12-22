@@ -1,26 +1,24 @@
 """
-Multi-Account Email Synchronization View (PyQt6).
-Manage up to 10 linked email accounts and sync 1 week, 1 month, or 1 year asynchronously.
+Multi-Account Email Synchronization View — Structure 5.
+Centered Sync Hero + clean row-cards (up to 10 accounts) + '?' help buttons.
 """
 from typing import Callable
 
-from PyQt6.QtCore import QThread, pyqtSignal
-from PyQt6.QtGui import QColor
+from PyQt6.QtCore import QThread, Qt, pyqtSignal
 from PyQt6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDialog,
     QFrame,
     QHBoxLayout,
-    QHeaderView,
     QLabel,
     QLineEdit,
     QMessageBox,
     QProgressBar,
     QPushButton,
+    QScrollArea,
+    QSizePolicy,
     QSpinBox,
-    QTableWidget,
-    QTableWidgetItem,
     QVBoxLayout,
     QWidget,
 )
@@ -31,12 +29,14 @@ from models.models import EmailAccount, User
 from schemas.email_integration import EmailAccountCreate, EmailAccountUpdate
 from services import email_service
 from services.email_service import IMAP_PRESETS, SYNC_PERIODS
+from ui.styles import get_palette
 
 
 def _make_help_button(tooltip: str, click_cb: Callable) -> QPushButton:
     btn = QPushButton("?")
     btn.setObjectName("btn_help")
     btn.setToolTip(tooltip)
+    btn.setCursor(Qt.CursorShape.PointingHandCursor)
     btn.clicked.connect(click_cb)
     return btn
 
@@ -104,7 +104,6 @@ class EmailAccountDialog(QDialog):
             self.txt_email.setText(acc.email_address)
         lay.addWidget(self.txt_email)
 
-        # App password label + "?" help button
         pwd_hdr = QHBoxLayout()
         pwd_lbl = "Contraseña de Aplicación (vacío = mantener):" if acc else "Contraseña de Aplicación:"
         pwd_hdr.addWidget(QLabel(pwd_lbl))
@@ -117,7 +116,6 @@ class EmailAccountDialog(QDialog):
         self.txt_pwd.setPlaceholderText("xxxx xxxx xxxx xxxx")
         lay.addWidget(self.txt_pwd)
 
-        # IMAP server + Port with "?" help buttons
         h_srv = QHBoxLayout()
         v1 = QVBoxLayout()
         srv_hdr = QHBoxLayout()
@@ -194,8 +192,7 @@ class EmailAccountDialog(QDialog):
             "¿Qué es el Servidor IMAP?",
             "Es la dirección que usa la app para leer tus correos de forma segura.\n\n"
             "No necesitas cambiarlo: se llena solo al elegir tu proveedor "
-            "(ej. imap.gmail.com para Gmail).\n\n"
-            "Solo edítalo si usas un correo corporativo o personalizado.",
+            "(ej. imap.gmail.com para Gmail).",
         )
 
     def _show_port_help(self):
@@ -228,13 +225,14 @@ class EmailAccountDialog(QDialog):
                 QMessageBox.warning(self, "Atención", "Ingresa la contraseña de aplicación.")
                 return
 
+        pal = get_palette()
         self.lbl_test.setText("Probando conexión...")
-        self.lbl_test.setStyleSheet("color: #fbbf24;")
+        self.lbl_test.setStyleSheet(f"color: {pal['amber']};")
         self.repaint()
 
         ok, msg = email_service.test_email_connection(email_addr, srv, port, pwd)
         self.lbl_test.setText(msg)
-        self.lbl_test.setStyleSheet("color: #4ade80;" if ok else "color: #f87171;")
+        self.lbl_test.setStyleSheet(f"color: {pal['green']};" if ok else f"color: {pal['red']};")
 
     def _save(self):
         if not self.txt_label.text().strip():
@@ -268,73 +266,68 @@ class EmailSyncView(QWidget):
         user: User,
         on_sync_completed: Callable | None = None,
         navigate_cb: Callable[[int], None] | None = None,
+        notify_cb: Callable[[str], None] | None = None,
         parent=None,
     ):
         super().__init__(parent)
         self.user = user
         self.on_sync_completed = on_sync_completed
         self.navigate_cb = navigate_cb
+        self.notify_cb = notify_cb
         self.worker: EmailSyncWorker | None = None
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(24, 20, 24, 20)
+        layout.setContentsMargins(2, 4, 2, 0)
         layout.setSpacing(14)
 
-        # Header
-        h_head = QHBoxLayout()
-        v_t = QVBoxLayout()
-        lbl_head = QLabel("Correos y Sincronización")
-        lbl_head.setObjectName("title")
-        lbl_sub = QLabel(f"Hasta {settings.MAX_EMAIL_ACCOUNTS} correos para detectar tus movimientos.")
-        lbl_sub.setObjectName("subtitle")
-        v_t.addWidget(lbl_head)
-        v_t.addWidget(lbl_sub)
-        h_head.addLayout(v_t, 1)
-
-        self.lbl_counter = QLabel(f"0 / {settings.MAX_EMAIL_ACCOUNTS}")
-        self.lbl_counter.setObjectName("pill_info")
-        h_head.addWidget(self.lbl_counter)
-
-        self.btn_add = QPushButton("+ Agregar Correo")
-        self.btn_add.setObjectName("btn_primary")
-        self.btn_add.clicked.connect(self._handle_add)
-        h_head.addWidget(self.btn_add)
-        layout.addLayout(h_head)
-
-        # Sync Control Card
+        # Sync Hero Card
         sync_card = QFrame()
         sync_card.setObjectName("hero_card")
         sc_lay = QVBoxLayout(sync_card)
-        sc_lay.setContentsMargins(18, 14, 18, 14)
+        sc_lay.setContentsMargins(20, 16, 20, 16)
         sc_lay.setSpacing(10)
 
-        row_ctrl = QHBoxLayout()
-        row_ctrl.addWidget(QLabel("<b>Rango:</b>"))
+        top_row = QHBoxLayout()
+        v_t = QVBoxLayout()
+        self.lbl_head = QLabel(f"Correos (0 / {settings.MAX_EMAIL_ACCOUNTS})")
+        self.lbl_head.setObjectName("title")
+        lbl_sub = QLabel("Detecta avisos de bancos, tarjetas y tiendas automáticamente.")
+        lbl_sub.setObjectName("subtitle")
+        lbl_sub.setWordWrap(True)
+        v_t.addWidget(self.lbl_head)
+        v_t.addWidget(lbl_sub)
+        top_row.addLayout(v_t, 1)
+        sc_lay.addLayout(top_row)
+
+        ctrl_row = QHBoxLayout()
+        ctrl_row.setSpacing(8)
         self.cb_period = QComboBox()
+        self.cb_period.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
         for label, days in SYNC_PERIODS:
             self.cb_period.addItem(label, days)
-        self.cb_period.setFixedWidth(200)
-        row_ctrl.addWidget(self.cb_period)
+        ctrl_row.addWidget(self.cb_period)
 
         self.btn_sync = QPushButton("Sincronizar ahora")
         self.btn_sync.setObjectName("btn_primary")
+        self.btn_sync.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self.btn_sync.clicked.connect(self._start_sync)
-        row_ctrl.addWidget(self.btn_sync)
+        ctrl_row.addWidget(self.btn_sync)
 
         self.btn_cancel_sync = QPushButton("Detener")
         self.btn_cancel_sync.setObjectName("btn_danger")
+        self.btn_cancel_sync.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self.btn_cancel_sync.setVisible(False)
         self.btn_cancel_sync.clicked.connect(self._cancel_sync)
-        row_ctrl.addWidget(self.btn_cancel_sync)
+        ctrl_row.addWidget(self.btn_cancel_sync)
 
-        row_ctrl.addStretch()
-
-        self.btn_go_classify = QPushButton("Ver Movimientos Actuales")
+        self.btn_go_classify = QPushButton("Ir a Clasificar")
         self.btn_go_classify.setObjectName("btn_success")
+        self.btn_go_classify.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self.btn_go_classify.setVisible(False)
-        self.btn_go_classify.clicked.connect(lambda: self.navigate_cb(1) if self.navigate_cb else None)
-        row_ctrl.addWidget(self.btn_go_classify)
-        sc_lay.addLayout(row_ctrl)
+        self.btn_go_classify.clicked.connect(lambda: self.navigate_cb(0) if self.navigate_cb else None)
+        ctrl_row.addWidget(self.btn_go_classify)
+        ctrl_row.addStretch()
+        sc_lay.addLayout(ctrl_row)
 
         self.progress_bar = QProgressBar()
         self.progress_bar.setVisible(False)
@@ -346,71 +339,114 @@ class EmailSyncView(QWidget):
         sc_lay.addWidget(self.lbl_sync_status)
         layout.addWidget(sync_card)
 
-        # Table
-        self.table = QTableWidget()
-        self.table.setColumnCount(6)
-        self.table.setHorizontalHeaderLabels([
-            "Etiqueta",
-            "Correo",
-            "Servidor",
-            "Estado",
-            "Última sincronización",
-            "Acciones",
-        ])
-        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
-        self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-        self.table.verticalHeader().setVisible(False)
-        self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
-        self.table.setAlternatingRowColors(True)
-        layout.addWidget(self.table, 1)
+        # Linked Email Cards
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.list_widget = QWidget()
+        self.list_layout = QVBoxLayout(self.list_widget)
+        self.list_layout.setContentsMargins(0, 2, 4, 10)
+        self.list_layout.setSpacing(10)
+        scroll.setWidget(self.list_widget)
+        layout.addWidget(scroll, 1)
+
+        # Bottom Help & Add Bar
+        foot = QFrame()
+        foot.setObjectName("card")
+        fl = QHBoxLayout(foot)
+        fl.setContentsMargins(16, 12, 16, 12)
+        fl.addWidget(QLabel("<b>¿Dudas con IMAP o Contraseña de Aplicación?</b>"))
+        fl.addWidget(_make_help_button("Ayuda rápida", self._show_general_help))
+        fl.addStretch()
+        self.btn_add = QPushButton("+ Vincular correo")
+        self.btn_add.setObjectName("btn_primary")
+        self.btn_add.clicked.connect(self._handle_add)
+        fl.addWidget(self.btn_add)
+        layout.addWidget(foot)
 
         self.refresh()
 
+    def _show_general_help(self):
+        QMessageBox.information(
+            self,
+            "Ayuda sobre Correos e IMAP",
+            "IMAP es el sistema seguro que usa la app para leer avisos de bancos o tiendas (se completa solo al elegir Gmail u Outlook).\n\n"
+            "La Contraseña de Aplicación es una clave de 16 letras que creas en Seguridad de tu cuenta Google (no es tu contraseña normal).",
+        )
+
+    def _clear_list(self):
+        while self.list_layout.count():
+            item = self.list_layout.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
+
     def refresh(self):
+        self._clear_list()
         db = SessionLocal()
         try:
             accounts = email_service.get_email_accounts(db, self.user.id)
-            self.lbl_counter.setText(f"{len(accounts)} / {settings.MAX_EMAIL_ACCOUNTS}")
+            self.lbl_head.setText(f"Correos ({len(accounts)} / {settings.MAX_EMAIL_ACCOUNTS})")
             self.btn_add.setEnabled(len(accounts) < settings.MAX_EMAIL_ACCOUNTS)
 
-            self.table.setRowCount(len(accounts))
-            for row, acc in enumerate(accounts):
-                self.table.setRowHeight(row, 44)
-                self.table.setItem(row, 0, QTableWidgetItem(acc.label))
-                self.table.setItem(row, 1, QTableWidgetItem(acc.email_address))
-                self.table.setItem(row, 2, QTableWidgetItem(f"{acc.imap_server}:{acc.imap_port}"))
+            if not accounts:
+                empty = QFrame()
+                empty.setObjectName("card")
+                el = QVBoxLayout(empty)
+                el.setContentsMargins(24, 34, 24, 34)
+                lbl = QLabel("Vincula tu primer correo para importar movimientos automáticamente.")
+                lbl.setObjectName("subtitle")
+                lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                el.addWidget(lbl)
+                self.list_layout.addWidget(empty)
+            else:
+                for acc in accounts:
+                    rc = QFrame()
+                    rc.setObjectName("card")
+                    rl = QHBoxLayout(rc)
+                    rl.setContentsMargins(18, 14, 18, 14)
+                    rl.setSpacing(12)
 
-                st_item = QTableWidgetItem("Activo" if acc.is_active else "Pausado")
-                st_item.setForeground(QColor("#4ade80") if acc.is_active else QColor("#94a3b8"))
-                self.table.setItem(row, 3, st_item)
+                    left = QVBoxLayout()
+                    left.setSpacing(3)
+                    t_row = QHBoxLayout()
+                    t_row.setSpacing(8)
+                    l_name = QLabel(f"<b>{acc.label}</b>")
+                    l_name.setStyleSheet("font-size: 14px;")
+                    l_st = QLabel("Activo" if acc.is_active else "Pausado")
+                    l_st.setObjectName("pill_success" if acc.is_active else "pill_info")
+                    t_row.addWidget(l_name)
+                    t_row.addWidget(l_st)
+                    t_row.addStretch()
+                    left.addLayout(t_row)
 
-                last_txt = acc.last_sync_at.strftime("%d/%m/%Y %H:%M") if acc.last_sync_at else "Nunca"
-                self.table.setItem(row, 4, QTableWidgetItem(last_txt))
+                    last_txt = acc.last_sync_at.strftime("%d/%m/%Y %H:%M") if acc.last_sync_at else "Nunca"
+                    l_sub = QLabel(f"{acc.email_address} · {acc.imap_server}:{acc.imap_port} · Última sincro: {last_txt}")
+                    l_sub.setObjectName("subtitle")
+                    left.addWidget(l_sub)
+                    rl.addLayout(left, 1)
 
-                w_act = QWidget()
-                ha = QHBoxLayout(w_act)
-                ha.setContentsMargins(4, 2, 4, 2)
-                ha.setSpacing(6)
-                eid = acc.id
-                active_now = acc.is_active
+                    eid = acc.id
+                    active_now = acc.is_active
 
-                btn_toggle = QPushButton("Pausar" if active_now else "Activar")
-                btn_toggle.setStyleSheet("padding: 4px 8px; font-size: 11px;")
-                btn_toggle.clicked.connect(lambda _, x=eid, a=active_now: self._toggle_active(x, not a))
-                ha.addWidget(btn_toggle)
+                    btn_tog = QPushButton("Pausar" if active_now else "Activar")
+                    btn_tog.setStyleSheet("padding: 5px 10px; font-size: 11px;")
+                    btn_tog.clicked.connect(lambda _, x=eid, a=active_now: self._toggle_active(x, not a))
+                    rl.addWidget(btn_tog)
 
-                btn_ed = QPushButton("Editar")
-                btn_ed.setStyleSheet("padding: 4px 8px; font-size: 11px;")
-                btn_ed.clicked.connect(lambda _, x=eid: self._handle_edit(x))
-                ha.addWidget(btn_ed)
+                    btn_ed = QPushButton("Editar")
+                    btn_ed.setStyleSheet("padding: 5px 10px; font-size: 11px;")
+                    btn_ed.clicked.connect(lambda _, x=eid: self._handle_edit(x))
+                    rl.addWidget(btn_ed)
 
-                btn_del = QPushButton("Quitar")
-                btn_del.setObjectName("btn_danger")
-                btn_del.setStyleSheet("padding: 4px 8px; font-size: 11px;")
-                btn_del.clicked.connect(lambda _, x=eid: self._handle_delete(x))
-                ha.addWidget(btn_del)
+                    btn_del = QPushButton("Quitar")
+                    btn_del.setObjectName("btn_danger")
+                    btn_del.setStyleSheet("padding: 5px 10px; font-size: 11px;")
+                    btn_del.clicked.connect(lambda _, x=eid: self._handle_delete(x))
+                    rl.addWidget(btn_del)
 
-                self.table.setCellWidget(row, 5, w_act)
+                    self.list_layout.addWidget(rc)
+
+            self.list_layout.addStretch()
         finally:
             db.close()
 
@@ -425,6 +461,8 @@ class EmailSyncView(QWidget):
                 QMessageBox.critical(self, "Error", str(e))
             finally:
                 db.close()
+            if self.notify_cb:
+                self.notify_cb("Correo vinculado")
             self.refresh()
 
     def _handle_edit(self, email_id: int):
@@ -447,6 +485,8 @@ class EmailSyncView(QWidget):
                 QMessageBox.critical(self, "Error", str(e))
             finally:
                 db.close()
+            if self.notify_cb:
+                self.notify_cb("Correo actualizado")
             self.refresh()
 
     def _toggle_active(self, email_id: int, new_state: bool):
@@ -459,9 +499,7 @@ class EmailSyncView(QWidget):
 
     def _handle_delete(self, email_id: int):
         reply = QMessageBox.question(
-            self,
-            "Quitar correo",
-            "¿Desvincular este correo?",
+            self, "Quitar correo", "¿Desvincular este correo?",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
         )
         if reply == QMessageBox.StandardButton.Yes:
@@ -470,12 +508,15 @@ class EmailSyncView(QWidget):
                 email_service.delete_email_account(db, self.user.id, email_id)
             finally:
                 db.close()
+            if self.notify_cb:
+                self.notify_cb("Correo desvinculado")
             self.refresh()
 
     def _start_sync(self):
         if self.worker and self.worker.isRunning():
             return
 
+        pal = get_palette()
         days = int(self.cb_period.currentData() or 7)
         self.btn_sync.setEnabled(False)
         self.btn_cancel_sync.setVisible(True)
@@ -483,7 +524,7 @@ class EmailSyncView(QWidget):
         self.progress_bar.setVisible(True)
         self.progress_bar.setRange(0, 0)
         self.lbl_sync_status.setText("Sincronizando...")
-        self.lbl_sync_status.setStyleSheet("color: #fbbf24;")
+        self.lbl_sync_status.setStyleSheet(f"color: {pal['amber']};")
 
         self.worker = EmailSyncWorker(self.user.id, days=days)
         self.worker.progress.connect(self._on_progress)
@@ -501,18 +542,21 @@ class EmailSyncView(QWidget):
         self.lbl_sync_status.setText(msg)
 
     def _on_finished(self, result):
+        pal = get_palette()
         self.btn_sync.setEnabled(True)
         self.btn_cancel_sync.setVisible(False)
         self.progress_bar.setVisible(False)
 
         if result.success:
             self.lbl_sync_status.setText(result.message)
-            self.lbl_sync_status.setStyleSheet("color: #4ade80;")
+            self.lbl_sync_status.setStyleSheet(f"color: {pal['green']};")
             if result.transactions_added > 0:
                 self.btn_go_classify.setVisible(True)
+            if self.notify_cb:
+                self.notify_cb(f"{result.transactions_added} movimientos nuevos")
         else:
             self.lbl_sync_status.setText(result.message)
-            self.lbl_sync_status.setStyleSheet("color: #f87171;")
+            self.lbl_sync_status.setStyleSheet(f"color: {pal['red']};")
 
         self.refresh()
         if self.on_sync_completed:

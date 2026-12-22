@@ -19,6 +19,7 @@ _DEFAULT_DATA_DIR = _APP_DIR / "data"
 _DEFAULT_DATA_DIR.mkdir(parents=True, exist_ok=True)
 _DEFAULT_DB_PATH = _DEFAULT_DATA_DIR / "budget.db"
 _DEFAULT_SESSION_PATH = _DEFAULT_DATA_DIR / "session.json"
+_DEFAULT_THEME_PATH = _DEFAULT_DATA_DIR / "theme.json"
 _DEFAULT_KEY_PATH = _DEFAULT_DATA_DIR / ".fernet.key"
 
 
@@ -33,6 +34,7 @@ class Settings:
     DATA_DIR: Path = _DEFAULT_DATA_DIR
     DB_PATH: Path = _DEFAULT_DB_PATH
     SESSION_FILE: Path = _DEFAULT_SESSION_PATH
+    THEME_FILE: Path = _DEFAULT_THEME_PATH
     KEY_FILE: Path = _DEFAULT_KEY_PATH
 
     # Product limits

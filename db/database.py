@@ -86,6 +86,13 @@ def run_migrations() -> None:
             )
             migrated = True
 
+        # 3. users.show_in_login and users.recovery_code_hash
+        user_cols = {row[1] for row in conn.execute(text("PRAGMA table_info(users)")).fetchall()}
+        if user_cols and "show_in_login" not in user_cols:
+            conn.execute(text("ALTER TABLE users ADD COLUMN show_in_login BOOLEAN NOT NULL DEFAULT 1"))
+        if user_cols and "recovery_code_hash" not in user_cols:
+            conn.execute(text("ALTER TABLE users ADD COLUMN recovery_code_hash VARCHAR"))
+
     if migrated:
         # Recalculate balances under the new balance_anchor_at rule
         from services.account_service import recalculate_balance

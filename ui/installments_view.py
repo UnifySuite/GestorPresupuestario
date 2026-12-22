@@ -1,10 +1,11 @@
 """
-Debts & Installments View (PyQt6).
+Debts & Installments View — Structure 5.
+Clean debt cards with AnimatedProgressBar, payment day/date, and 1-click cuota payment.
 """
 from datetime import date
+from typing import Callable
 
-from PyQt6.QtCore import QDate
-from PyQt6.QtGui import QColor
+from PyQt6.QtCore import QDate, Qt
 from PyQt6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -13,15 +14,13 @@ from PyQt6.QtWidgets import (
     QDoubleSpinBox,
     QFrame,
     QHBoxLayout,
-    QHeaderView,
     QLabel,
     QLineEdit,
     QMessageBox,
     QPushButton,
     QRadioButton,
+    QScrollArea,
     QSpinBox,
-    QTableWidget,
-    QTableWidgetItem,
     QVBoxLayout,
     QWidget,
 )
@@ -32,6 +31,8 @@ from models.models import Account, User
 from schemas.schemas import InstallmentCreate, InstallmentUpdate
 from services import account_service, installment_service
 from services.category_service import BUDGET_GROUP_LABELS
+from ui.animations import AnimatedProgressBar
+from ui.styles import get_palette
 
 
 class InstallmentFormDialog(QDialog):
@@ -283,24 +284,24 @@ class InstallmentFormDialog(QDialog):
 
 
 class InstallmentsView(QWidget):
-    def __init__(self, user: User, parent=None):
+    def __init__(self, user: User, notify_cb: Callable[[str], None] | None = None, parent=None):
         super().__init__(parent)
         self.user = user
+        self.notify_cb = notify_cb
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(24, 20, 24, 20)
+        layout.setContentsMargins(2, 4, 2, 0)
         layout.setSpacing(14)
 
         h_head = QHBoxLayout()
         v_t = QVBoxLayout()
         lbl_head = QLabel("Deudas")
         lbl_head.setObjectName("title")
-        lbl_sub = QLabel("Cuotas, fechas de pago y saldo restante.")
-        lbl_sub.setObjectName("subtitle")
+        self.lbl_sub = QLabel("Cuotas, fechas de pago y avance.")
+        self.lbl_sub.setObjectName("subtitle")
         v_t.addWidget(lbl_head)
-        v_t.addWidget(lbl_sub)
-        h_head.addLayout(v_t)
-        h_head.addStretch()
+        v_t.addWidget(self.lbl_sub)
+        h_head.addLayout(v_t, 1)
 
         btn_add = QPushButton("+ Nueva Deuda")
         btn_add.setObjectName("btn_primary")
@@ -312,31 +313,21 @@ class InstallmentsView(QWidget):
         self.h_kpis.setSpacing(12)
         layout.addLayout(self.h_kpis)
 
-        self.table = QTableWidget()
-        self.table.setColumnCount(9)
-        self.table.setHorizontalHeaderLabels([
-            "Deuda",
-            "Total",
-            "Cuota",
-            "Avance",
-            "Restante",
-            "Pago",
-            "Tarjeta",
-            "Estado",
-            "Acciones",
-        ])
-        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
-        self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        self.table.verticalHeader().setVisible(False)
-        self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
-        self.table.setAlternatingRowColors(True)
-        layout.addWidget(self.table, 1)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.list_widget = QWidget()
+        self.list_layout = QVBoxLayout(self.list_widget)
+        self.list_layout.setContentsMargins(0, 2, 4, 12)
+        self.list_layout.setSpacing(12)
+        scroll.setWidget(self.list_widget)
+        layout.addWidget(scroll, 1)
 
         self.refresh()
 
-    def _clear_kpis(self):
-        while self.h_kpis.count():
-            item = self.h_kpis.takeAt(0)
+    def _clear_layout(self, lay):
+        while lay.count():
+            item = lay.takeAt(0)
             if item.widget():
                 item.widget().deleteLater()
 
@@ -344,86 +335,118 @@ class InstallmentsView(QWidget):
         f = QFrame()
         f.setObjectName("card")
         vl = QVBoxLayout(f)
-        vl.setContentsMargins(14, 10, 14, 10)
+        vl.setContentsMargins(16, 12, 16, 12)
+        vl.setSpacing(4)
         l1 = QLabel(label)
         l1.setObjectName("metric_lbl")
         l2 = QLabel(value)
-        l2.setStyleSheet(f"font-size: 19px; font-weight: 700; color: {color};")
+        l2.setStyleSheet(f"font-size: 20px; font-weight: 800; color: {color};")
         vl.addWidget(l1)
         vl.addWidget(l2)
         return f
 
     def refresh(self):
-        self._clear_kpis()
+        self._clear_layout(self.h_kpis)
+        self._clear_layout(self.list_layout)
+        pal = get_palette()
+
         db = SessionLocal()
         try:
             summary = installment_service.get_installment_summary(db, self.user.id)
             items = installment_service.get_installments(db, self.user.id)
             code = self.user.currency_code or "CLP"
 
-            self.h_kpis.addWidget(self._make_kpi("DEUDA RESTANTE", format_money(summary.total_active_debt, code), "#f87171"))
-            self.h_kpis.addWidget(self._make_kpi("CUOTAS DEL MES", format_money(summary.monthly_commitment, code), "#fbbf24"))
-            self.h_kpis.addWidget(self._make_kpi("PAGADO", format_money(summary.total_paid_debt, code), "#4ade80"))
-            self.h_kpis.addWidget(
-                self._make_kpi(
-                    "ESTADO",
-                    f"{summary.active_count} activas / {summary.completed_count} pagadas",
-                    "#818cf8",
-                )
-            )
+            self.h_kpis.addWidget(self._make_kpi("DEUDA RESTANTE", format_money(summary.total_active_debt, code), pal["red"]))
+            self.h_kpis.addWidget(self._make_kpi("CUOTAS ESTE MES", format_money(summary.monthly_commitment, code), pal["amber"]))
+            self.h_kpis.addWidget(self._make_kpi("PAGADO", format_money(summary.total_paid_debt, code), pal["green"]))
 
-            self.table.setRowCount(len(items))
-            for row, inst in enumerate(items):
-                self.table.setRowHeight(row, 44)
-                desc_txt = inst["description"]
-                if inst.get("creditor"):
-                    desc_txt += f" ({inst['creditor']})"
-                self.table.setItem(row, 0, QTableWidgetItem(desc_txt))
-                self.table.setItem(row, 1, QTableWidgetItem(format_money(inst["total_amount"], code)))
-                self.table.setItem(row, 2, QTableWidgetItem(format_money(inst["installment_amount"], code)))
+            if not items:
+                empty = QFrame()
+                empty.setObjectName("card")
+                el = QVBoxLayout(empty)
+                el.setContentsMargins(24, 36, 24, 36)
+                lbl = QLabel("Sin deudas registradas.")
+                lbl.setObjectName("subtitle")
+                lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                el.addWidget(lbl)
+                self.list_layout.addWidget(empty)
+            else:
+                for inst in items:
+                    is_done = inst["status"] == "COMPLETED" or inst["paid_installments"] >= inst["total_installments"]
+                    dc = QFrame()
+                    dc.setObjectName("card")
+                    dl = QVBoxLayout(dc)
+                    dl.setContentsMargins(20, 16, 20, 16)
+                    dl.setSpacing(10)
 
-                prog_str = f"{inst['paid_installments']}/{inst['total_installments']} ({inst['progress_pct']:.0f}%)"
-                self.table.setItem(row, 3, QTableWidgetItem(prog_str))
-                self.table.setItem(row, 4, QTableWidgetItem(format_money(inst["remaining_amount"], code)))
+                    # Top row
+                    top = QHBoxLayout()
+                    left = QVBoxLayout()
+                    left.setSpacing(3)
 
-                if inst.get("next_due_date"):
-                    due_txt = inst["next_due_date"].strftime("%d/%m/%Y")
-                elif inst.get("payment_day"):
-                    due_txt = f"Día {inst['payment_day']}"
-                else:
-                    due_txt = "—"
-                self.table.setItem(row, 5, QTableWidgetItem(due_txt))
-                self.table.setItem(row, 6, QTableWidgetItem(inst.get("account_name") or "—"))
+                    title_row = QHBoxLayout()
+                    title_row.setSpacing(8)
+                    l_name = QLabel(f"<b>{inst['description']}</b>")
+                    l_name.setStyleSheet("font-size: 16px;")
+                    title_row.addWidget(l_name)
+                    if inst.get("creditor"):
+                        l_cred = QLabel(inst["creditor"])
+                        l_cred.setObjectName("pill_info")
+                        title_row.addWidget(l_cred)
+                    title_row.addStretch()
+                    left.addLayout(title_row)
 
-                is_done = inst["status"] == "COMPLETED" or inst["paid_installments"] >= inst["total_installments"]
-                st_item = QTableWidgetItem("Pagada" if is_done else "Activa")
-                st_item.setForeground(QColor("#4ade80") if is_done else QColor("#fbbf24"))
-                self.table.setItem(row, 7, st_item)
+                    due_parts = [f"Cuota {format_money(inst['installment_amount'], code)}"]
+                    if inst.get("next_due_date"):
+                        due_parts.append(f"Próximo pago {inst['next_due_date'].strftime('%d/%m/%Y')}")
+                    elif inst.get("payment_day"):
+                        due_parts.append(f"Día {inst['payment_day']}")
+                    if inst.get("account_name"):
+                        due_parts.append(inst["account_name"])
+                    l_sub = QLabel(" · ".join(due_parts))
+                    l_sub.setObjectName("subtitle")
+                    left.addWidget(l_sub)
+                    top.addLayout(left, 1)
 
-                w_actions = QWidget()
-                h_act = QHBoxLayout(w_actions)
-                h_act.setContentsMargins(4, 2, 4, 2)
-                h_act.setSpacing(6)
+                    if not is_done:
+                        btn_pay = QPushButton(f"Pagar cuota {inst['paid_installments'] + 1}/{inst['total_installments']}")
+                        btn_pay.setObjectName("btn_success")
+                        btn_pay.clicked.connect(lambda _, item=inst: self._handle_pay_next(item))
+                        top.addWidget(btn_pay)
+                    else:
+                        l_done = QLabel("Pagada")
+                        l_done.setObjectName("pill_success")
+                        top.addWidget(l_done)
 
-                if not is_done:
-                    btn_pay = QPushButton("Pagar cuota")
-                    btn_pay.setObjectName("btn_success")
-                    btn_pay.setStyleSheet("padding: 4px 10px; font-size: 11px;")
-                    btn_pay.clicked.connect(lambda _, item=inst: self._handle_pay_next(item))
-                    h_act.addWidget(btn_pay)
+                    btn_ed = QPushButton("Editar")
+                    btn_ed.setStyleSheet("padding: 6px 10px; font-size: 11px;")
+                    btn_ed.clicked.connect(lambda _, item=inst: self._handle_edit(item))
+                    top.addWidget(btn_ed)
 
-                btn_edit = QPushButton("Editar")
-                btn_edit.setStyleSheet("padding: 4px 8px; font-size: 11px;")
-                btn_edit.clicked.connect(lambda _, item=inst: self._handle_edit(item))
-                h_act.addWidget(btn_edit)
+                    btn_del = QPushButton("Quitar")
+                    btn_del.setObjectName("btn_danger")
+                    btn_del.setStyleSheet("padding: 6px 10px; font-size: 11px;")
+                    btn_del.clicked.connect(lambda _, iid=inst["id"]: self._handle_delete(iid))
+                    top.addWidget(btn_del)
+                    dl.addLayout(top)
 
-                btn_del = QPushButton("Eliminar")
-                btn_del.setObjectName("btn_danger")
-                btn_del.setStyleSheet("padding: 4px 8px; font-size: 11px;")
-                btn_del.clicked.connect(lambda _, i_id=inst["id"]: self._handle_delete(i_id))
-                h_act.addWidget(btn_del)
+                    # Progress info + animated bar
+                    p_meta = QHBoxLayout()
+                    l_p1 = QLabel(f"{inst['paid_installments']} de {inst['total_installments']} cuotas ({inst['progress_pct']:.0f}%)")
+                    l_p1.setObjectName("subtitle")
+                    l_p2 = QLabel(f"<b>Por pagar: {format_money(inst['remaining_amount'], code)}</b> de {format_money(inst['total_amount'], code)}")
+                    l_p2.setStyleSheet("font-size: 12px;")
+                    p_meta.addWidget(l_p1)
+                    p_meta.addStretch()
+                    p_meta.addWidget(l_p2)
+                    dl.addLayout(p_meta)
 
-                self.table.setCellWidget(row, 8, w_actions)
+                    bar_col = pal["green"] if is_done else pal["accent"]
+                    dl.addWidget(AnimatedProgressBar(target_pct=inst["progress_pct"], color=bar_col, height=11))
+
+                    self.list_layout.addWidget(dc)
+
+            self.list_layout.addStretch()
         finally:
             db.close()
 
@@ -433,7 +456,6 @@ class InstallmentsView(QWidget):
             accounts = account_service.get_accounts(db, self.user.id)
         finally:
             db.close()
-
         dlg = InstallmentFormDialog(self.user, accounts, parent=self)
         if dlg.exec() == QDialog.DialogCode.Accepted:
             data = dlg.get_data()
@@ -444,6 +466,8 @@ class InstallmentsView(QWidget):
                 QMessageBox.critical(self, "Error", str(e))
             finally:
                 db.close()
+            if self.notify_cb:
+                self.notify_cb("Deuda registrada")
             self.refresh()
 
     def _handle_edit(self, inst: dict):
@@ -452,7 +476,6 @@ class InstallmentsView(QWidget):
             accounts = account_service.get_accounts(db, self.user.id)
         finally:
             db.close()
-
         dlg = InstallmentFormDialog(self.user, accounts, inst_data=inst, parent=self)
         if dlg.exec() == QDialog.DialogCode.Accepted:
             data = dlg.get_data()
@@ -463,6 +486,8 @@ class InstallmentsView(QWidget):
                 QMessageBox.critical(self, "Error", str(e))
             finally:
                 db.close()
+            if self.notify_cb:
+                self.notify_cb("Deuda actualizada")
             self.refresh()
 
     def _handle_pay_next(self, inst: dict):
@@ -486,8 +511,7 @@ class InstallmentsView(QWidget):
             record_expense = clicked == btn_both
         else:
             reply = QMessageBox.question(
-                self,
-                "Pagar cuota",
+                self, "Pagar cuota",
                 f"¿Marcar cuota {inst['paid_installments'] + 1}/{inst['total_installments']} como pagada?",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             )
@@ -497,21 +521,17 @@ class InstallmentsView(QWidget):
         db = SessionLocal()
         try:
             installment_service.increment_installment(
-                db,
-                self.user.id,
-                inst["id"],
-                record_expense=record_expense,
-                account_id=inst.get("account_id"),
+                db, self.user.id, inst["id"], record_expense=record_expense, account_id=inst.get("account_id")
             )
         finally:
             db.close()
+        if self.notify_cb:
+            self.notify_cb(f"Cuota {inst['paid_installments'] + 1}/{inst['total_installments']} pagada")
         self.refresh()
 
     def _handle_delete(self, inst_id: int):
         reply = QMessageBox.question(
-            self,
-            "Eliminar",
-            "¿Eliminar esta deuda?",
+            self, "Eliminar", "¿Eliminar esta deuda?",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
         )
         if reply == QMessageBox.StandardButton.Yes:
@@ -520,4 +540,6 @@ class InstallmentsView(QWidget):
                 installment_service.delete_installment(db, self.user.id, inst_id)
             finally:
                 db.close()
+            if self.notify_cb:
+                self.notify_cb("Deuda eliminada")
             self.refresh()

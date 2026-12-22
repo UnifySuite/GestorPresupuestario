@@ -1,6 +1,6 @@
 """
 PyQt6 Desktop Application Entry Point for Gestor Presupuestario.
-Supports "Recordar sesión" auto-login and clean logout/account switching.
+Supports local Profile + PIN unlock, "Recordar sesión", and instant lock.
 """
 import sys
 from pathlib import Path
@@ -27,6 +27,7 @@ create_tables()
 from services.auth_service import load_remembered_user
 from ui.login_dialog import LoginDialog
 from ui.main_window import MainWindow
+from ui.styles import get_stylesheet, load_theme_mode
 
 
 class AppController:
@@ -56,19 +57,19 @@ class AppController:
         finally:
             db.close()
 
-    def _prompt_login(self):
-        dlg = LoginDialog()
+    def _prompt_login(self, locked_user_id: int | None = None):
+        dlg = LoginDialog(locked_user_id=locked_user_id)
         if dlg.exec() == LoginDialog.DialogCode.Accepted:
             return dlg.authenticated_user
         return None
 
     def _open_main_window(self, user):
         self.window = MainWindow(current_user=user)
-        self.window.logout_requested.connect(self._on_logout)
+        self.window.lock_requested.connect(self._on_lock)
         self.window.show()
 
-    def _on_logout(self):
-        user = self._prompt_login()
+    def _on_lock(self, user_id: int):
+        user = self._prompt_login(locked_user_id=(user_id or None))
         if user is not None:
             self._open_main_window(user)
         else:
@@ -80,6 +81,7 @@ def main():
     app.setApplicationName(settings.APP_DISPLAY_NAME)
     app.setStyle("Fusion")
     app.setFont(QFont("Segoe UI", 10))
+    app.setStyleSheet(get_stylesheet(load_theme_mode()))
 
     controller = AppController(app)
     sys.exit(controller.start())

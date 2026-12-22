@@ -22,6 +22,7 @@ from sqlalchemy.orm import Session
 
 from core.config import settings
 from core.exceptions import HTTPException, status
+from core.security import dpapi_protect, dpapi_unprotect
 from models.models import Account, EmailAccount, Transaction, User
 from schemas.email_integration import EmailAccountCreate, EmailAccountUpdate, EmailSyncResult
 from schemas.schemas import TransactionCreate
@@ -46,8 +47,20 @@ SYNC_PERIODS: list[tuple[str, int]] = [
 
 
 # ---------------------------------------------------------------------------
-# Local Fernet Encryption (persistent per installation, no hardcoded secret)
+# Local Fernet Encryption (protected with Windows DPAPI per user session)
 # ---------------------------------------------------------------------------
+_DPAPI_PREFIX = b"DPAPI:"
+
+
+def _write_protected_key(key_bytes: bytes) -> None:
+    settings.DATA_DIR.mkdir(parents=True, exist_ok=True)
+    protected = dpapi_protect(key_bytes)
+    if protected != key_bytes:
+        settings.KEY_FILE.write_bytes(_DPAPI_PREFIX + protected)
+    else:
+        settings.KEY_FILE.write_bytes(key_bytes)
+
+
 def _load_or_create_cipher() -> Fernet:
     env_key = os.getenv("ENCRYPTION_KEY")
     if env_key:
@@ -55,12 +68,19 @@ def _load_or_create_cipher() -> Fernet:
 
     settings.DATA_DIR.mkdir(parents=True, exist_ok=True)
     if settings.KEY_FILE.exists():
-        key_bytes = settings.KEY_FILE.read_bytes().strip()
-        if key_bytes:
+        raw = settings.KEY_FILE.read_bytes()
+        if raw.startswith(_DPAPI_PREFIX):
+            key_bytes = dpapi_unprotect(raw[len(_DPAPI_PREFIX):]).strip()
             return Fernet(key_bytes)
+        key_bytes = raw.strip()
+        if key_bytes:
+            # Transparently upgrade legacy plaintext key file to Windows DPAPI
+            cipher = Fernet(key_bytes)
+            _write_protected_key(key_bytes)
+            return cipher
 
     new_key = Fernet.generate_key()
-    settings.KEY_FILE.write_bytes(new_key)
+    _write_protected_key(new_key)
     return Fernet(new_key)
 
 

@@ -1,19 +1,17 @@
 """
-Dashboard View (PyQt6): Brief, readable financial summary, KPIs,
-Gasto Fijo / Gasto Personal / Ahorro allocation, card balances, and upcoming payments.
+Dashboard View (Resumen) — Structure 5.
+Centered Hero Balance, 3 animated bucket cards (Fijo / Personal / Ahorro),
+AnimatedDonutChart, card balances, and upcoming payments.
 """
 from datetime import date
 from typing import Callable
 
-from PyQt6.QtCore import Qt, QRectF
-from PyQt6.QtGui import QColor, QFont, QPainter
+from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
     QFrame,
-    QGridLayout,
     QHBoxLayout,
     QInputDialog,
     QLabel,
-    QProgressBar,
     QPushButton,
     QScrollArea,
     QVBoxLayout,
@@ -30,128 +28,35 @@ from services.budget_service import get_budget_summary
 from services.installment_service import get_installment_summary, get_installments
 from services.planned_expense_service import current_month_key, get_planned_expenses
 from services.transaction_service import get_transaction_count
+from ui.animations import AnimatedDonutChart, AnimatedProgressBar
+from ui.styles import get_palette
 
 __all__ = ["DashboardView", "format_money"]
 
 
-class AllocationBarChart(QWidget):
-    """Stacked bar showing Gasto Fijo / Gasto Personal / Ahorro / Libre."""
-
-    def __init__(self, segments: list[tuple[str, float, str]], parent=None):
-        super().__init__(parent)
-        self.segments = segments
-        self.setMinimumHeight(34)
-        self.setMaximumHeight(34)
-
-    def paintEvent(self, event):
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-
-        w = self.width()
-        bar_y = 6
-        bar_h = 20
-        radius = 8
-
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor("#202030"))
-        painter.drawRoundedRect(QRectF(0, bar_y, w, bar_h), radius, radius)
-
-        total = sum(max(0.0, v) for _, v, _ in self.segments)
-        if total <= 0:
-            painter.setPen(QColor("#64748b"))
-            painter.setFont(QFont("Segoe UI", 9))
-            painter.drawText(QRectF(0, bar_y, w, bar_h), Qt.AlignmentFlag.AlignCenter, "Sin egresos este mes")
-            return
-
-        x = 0.0
-        non_zero = [(lbl, v, col) for lbl, v, col in self.segments if v > 0]
-        for idx, (_, val, color_hex) in enumerate(non_zero):
-            seg_w = (val / total) * w
-            if idx == len(non_zero) - 1:
-                seg_w = max(0.0, w - x)
-            painter.setBrush(QColor(color_hex))
-            painter.drawRoundedRect(QRectF(x, bar_y, max(4.0, seg_w), bar_h), 4, 4)
-            x += seg_w
-
-
-class MetricCard(QFrame):
+class DashboardView(QWidget):
     def __init__(
         self,
-        label: str,
-        value: str,
-        subtext: str,
-        color: str = "#818cf8",
-        action_text: str | None = None,
-        action_cb: Callable | None = None,
+        user: User,
+        navigate_cb: Callable[[int], None] | None = None,
+        notify_cb: Callable[[str], None] | None = None,
+        parent=None,
     ):
-        super().__init__()
-        self.setObjectName("card")
-        self.setMinimumHeight(114)
-
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(16, 14, 16, 14)
-        layout.setSpacing(6)
-
-        top_row = QHBoxLayout()
-        lbl_title = QLabel(label)
-        lbl_title.setObjectName("metric_lbl")
-        top_row.addWidget(lbl_title)
-        top_row.addStretch()
-        if action_text and action_cb:
-            btn = QPushButton(action_text)
-            btn.setStyleSheet("padding: 3px 9px; font-size: 11px;")
-            btn.clicked.connect(action_cb)
-            top_row.addWidget(btn)
-        layout.addLayout(top_row)
-
-        val_lbl = QLabel(value)
-        val_lbl.setObjectName("metric_val")
-        val_lbl.setStyleSheet(f"color: {color};")
-        layout.addWidget(val_lbl)
-
-        sub_lbl = QLabel(subtext)
-        sub_lbl.setObjectName("subtitle")
-        sub_lbl.setWordWrap(True)
-        layout.addWidget(sub_lbl)
-
-
-class DashboardView(QWidget):
-    def __init__(self, user: User, navigate_cb: Callable[[int], None] | None = None, parent=None):
         super().__init__(parent)
         self.user = user
         self.navigate_cb = navigate_cb
+        self.notify_cb = notify_cb
 
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(24, 20, 24, 20)
-        outer.setSpacing(14)
-
-        h_top = QHBoxLayout()
-        title_box = QVBoxLayout()
-        lbl_head = QLabel("Dashboard")
-        lbl_head.setObjectName("title")
-        lbl_sub = QLabel("Resumen del mes.")
-        lbl_sub.setObjectName("subtitle")
-        title_box.addWidget(lbl_head)
-        title_box.addWidget(lbl_sub)
-        h_top.addLayout(title_box)
-        h_top.addStretch()
-
-        btn_salary = QPushButton("Definir Sueldo")
-        btn_salary.clicked.connect(self._edit_salary)
-        h_top.addWidget(btn_salary)
-
-        btn_sync = QPushButton("Sincronizar Correos")
-        btn_sync.setObjectName("btn_primary")
-        btn_sync.clicked.connect(lambda: self._go(6))
-        h_top.addWidget(btn_sync)
-        outer.addLayout(h_top)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
 
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.content_widget = QWidget()
         self.content_layout = QVBoxLayout(self.content_widget)
-        self.content_layout.setContentsMargins(0, 4, 4, 16)
+        self.content_layout.setContentsMargins(2, 6, 6, 16)
         self.content_layout.setSpacing(16)
         scroll.setWidget(self.content_widget)
         outer.addWidget(scroll, 1)
@@ -190,16 +95,20 @@ class DashboardView(QWidget):
                 self.user = updated
             finally:
                 db.close()
+            if self.notify_cb:
+                self.notify_cb("Sueldo mensual actualizado")
             self.refresh()
 
     def refresh(self):
         self._clear_layout(self.content_layout)
+        pal = get_palette()
 
         db = SessionLocal()
         try:
             today = date.today()
             fresh_user = db.query(User).filter(User.id == self.user.id).first()
             if fresh_user:
+                db.expunge(fresh_user)
                 self.user = fresh_user
             code = self.user.currency_code or "CLP"
             salary = float(self.user.monthly_income or 0.0)
@@ -246,104 +155,151 @@ class DashboardView(QWidget):
             planned_items = get_planned_expenses(db, self.user.id, only_active=True)
             active_debts = get_installments(db, self.user.id, status_filter="ACTIVE")
 
-            # Hero Summary
+            # ── 1. Centered Hero Balance Card ───────────────────────────────
             hero = QFrame()
             hero.setObjectName("hero_card")
-            hero_lay = QVBoxLayout(hero)
-            hero_lay.setContentsMargins(18, 14, 18, 14)
-            hero_lay.setSpacing(4)
+            hl = QVBoxLayout(hero)
+            hl.setContentsMargins(26, 22, 26, 22)
+            hl.setSpacing(8)
+            hl.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
-            month_names = [
-                "", "Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio",
-                "Julio", "Agosto", "Septiembre", "Octubre", "Noviembre", "Diciembre",
-            ]
-            lbl_h_title = QLabel(f"{month_names[today.month]} {today.year}")
-            lbl_h_title.setStyleSheet("font-size: 16px; font-weight: 700; color: #ffffff;")
-            hero_lay.addWidget(lbl_h_title)
+            lbl_h_cap = QLabel("DISPONIBLE EN TUS TARJETAS")
+            lbl_h_cap.setObjectName("metric_lbl")
+            lbl_h_cap.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            hl.addWidget(lbl_h_cap)
+
+            lbl_h_val = QLabel(format_money(liquid_balance, code))
+            lbl_h_val.setObjectName("hero_val")
+            lbl_h_val.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            hl.addWidget(lbl_h_val)
 
             if salary > 0:
-                used_pct = round((expenses_month / salary) * 100.0, 1)
-                remaining_sal = salary - expenses_month
-                if remaining_sal >= 0:
-                    summary_text = (
-                        f"Sueldo: <b>{format_money(salary, code)}</b> · "
-                        f"Usado: <b>{format_money(expenses_month, code)}</b> ({used_pct}%) · "
-                        f"Margen: <b>{format_money(remaining_sal, code)}</b>"
-                    )
-                else:
-                    summary_text = (
-                        f"Sueldo: <b>{format_money(salary, code)}</b> · "
-                        f"Excedido en <b style='color:#f87171'>{format_money(abs(remaining_sal), code)}</b>"
-                    )
+                margin = salary - expenses_month
+                m_col = pal["green"] if margin >= 0 else pal["red"]
+                meta_txt = (
+                    f"Sueldo {format_money(salary, code)}  ·  "
+                    f"Egresos {format_money(expenses_month, code)}  ·  "
+                    f"Margen libre <b style='color:{m_col}'>{format_money(margin, code)}</b>"
+                )
             else:
-                summary_text = "Define tu sueldo mensual para ver porcentajes."
+                meta_txt = (
+                    f"Patrimonio total {format_money(total_balance, code)}  ·  "
+                    f"Ingresos {format_money(income_month, code)}  ·  "
+                    f"Egresos {format_money(expenses_month, code)}"
+                )
+
+            lbl_meta = QLabel(meta_txt)
+            lbl_meta.setObjectName("subtitle")
+            lbl_meta.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            lbl_meta.setWordWrap(True)
+            hl.addWidget(lbl_meta)
+
+            h_btns = QHBoxLayout()
+            h_btns.setSpacing(8)
+            h_btns.addStretch()
+
+            btn_sal = QPushButton("Definir Sueldo")
+            btn_sal.clicked.connect(self._edit_salary)
+            h_btns.addWidget(btn_sal)
 
             if pending_count > 0:
-                summary_text += f" · <span style='color:#fbbf24'><b>{pending_count}</b> por clasificar</span>"
+                btn_cls = QPushButton(f"Clasificar pendientes ({pending_count})")
+                btn_cls.setObjectName("btn_primary")
+                btn_cls.setMinimumWidth(btn_cls.sizeHint().width())
+                btn_cls.clicked.connect(lambda: self._go(0))
+                h_btns.addWidget(btn_cls)
+            else:
+                btn_sync = QPushButton("Sincronizar correos")
+                btn_sync.setObjectName("btn_primary")
+                btn_sync.clicked.connect(lambda: self._go(6))
+                h_btns.addWidget(btn_sync)
 
-            lbl_h_body = QLabel(summary_text)
-            lbl_h_body.setWordWrap(True)
-            lbl_h_body.setStyleSheet("font-size: 13px; color: #cbd5e1;")
-            hero_lay.addWidget(lbl_h_body)
+            h_btns.addStretch()
+            hl.addSpacing(4)
+            hl.addLayout(h_btns)
             self.content_layout.addWidget(hero)
 
-            # KPI Grid
-            grid = QGridLayout()
-            grid.setSpacing(14)
+            # ── 2. Three Animated Bucket Cards (Fijo / Personal / Ahorro) ───
+            row_buckets = QHBoxLayout()
+            row_buckets.setSpacing(14)
 
-            card_liq = MetricCard(
-                "Disponible",
-                format_money(liquid_balance, code),
-                f"Total ({len(accounts)}): {format_money(total_balance, code)}",
-                "#818cf8",
-                action_text="Tarjetas",
-                action_cb=lambda: self._go(5),
-            )
-            card_inc = MetricCard(
-                "Ingresos del mes",
-                format_money(income_month, code),
-                f"Meta: {format_money(salary, code)}" if salary > 0 else "Ingresos registrados",
-                "#4ade80",
-            )
-            card_exp = MetricCard(
-                "Egresos del mes",
-                format_money(expenses_month, code),
-                f"Cuotas: {format_money(inst_summary.monthly_commitment, code)}/mes" if inst_summary.monthly_commitment > 0 else "Sin cuotas activas",
-                "#f87171",
-                action_text="Histórico",
-                action_cb=lambda: self._go(2),
-            )
-            card_pend = MetricCard(
-                "Por clasificar",
-                str(pending_count),
-                "Pendientes" if pending_count else "Al día",
-                "#fbbf24" if pending_count else "#4ade80",
-                action_text="Abrir" if pending_count else None,
-                action_cb=(lambda: self._go(1)) if pending_count else None,
-            )
+            meta_buckets = {
+                "FIXED": ("Gasto Fijo", pal["accent"], "Gastado"),
+                "PERSONAL": ("Gasto Personal", pal["amber"], "Gastado"),
+                "SAVINGS": ("Ahorro", pal["green"], "Ahorrado"),
+            }
 
-            grid.addWidget(card_liq, 0, 0)
-            grid.addWidget(card_inc, 0, 1)
-            grid.addWidget(card_exp, 0, 2)
-            grid.addWidget(card_pend, 0, 3)
-            self.content_layout.addLayout(grid)
+            for b in budgets:
+                title_b, color_b, verb = meta_buckets.get(b.category, (b.category, pal["accent"], "Usado"))
+                bcard = QFrame()
+                bcard.setObjectName("card")
+                bl = QVBoxLayout(bcard)
+                bl.setContentsMargins(18, 16, 18, 16)
+                bl.setSpacing(9)
 
-            # 3-Bucket Allocation
-            sec_box = QFrame()
-            sec_box.setObjectName("card")
-            sec_lay = QVBoxLayout(sec_box)
-            sec_lay.setContentsMargins(18, 14, 18, 14)
-            sec_lay.setSpacing(12)
+                r_top = QHBoxLayout()
+                lbl_c = QLabel(title_b)
+                lbl_c.setStyleSheet("font-size: 13px; font-weight: 700;")
+                r_top.addWidget(lbl_c)
+                r_top.addStretch()
+                pct_label = f"{b.salary_pct:.0f}%" if salary > 0 else (f"{b.month_progress_pct:.0f}%" if b.monthly_limit > 0 else "—")
+                lbl_pct = QLabel(pct_label)
+                lbl_pct.setStyleSheet(f"font-size: 12px; font-weight: 700; color: {color_b};")
+                r_top.addWidget(lbl_pct)
+                bl.addLayout(r_top)
 
-            sec_hdr = QHBoxLayout()
-            lbl_sec = QLabel("Distribución mensual")
-            lbl_sec.setObjectName("section_title")
-            sec_hdr.addWidget(lbl_sec)
-            sec_hdr.addStretch()
+                lbl_amt = QLabel(format_money(b.spent_this_month, code))
+                lbl_amt.setStyleSheet("font-size: 22px; font-weight: 800;")
+                bl.addWidget(lbl_amt)
+
+                bar_pct = b.month_progress_pct if b.monthly_limit > 0 else (b.salary_pct if salary > 0 else 0.0)
+                bar_col = color_b
+                if b.category != "SAVINGS" and b.monthly_limit > 0 and b.month_progress_pct > 100:
+                    bar_col = pal["red"]
+                bl.addWidget(AnimatedProgressBar(target_pct=min(100.0, bar_pct), color=bar_col, height=9))
+
+                if b.monthly_limit <= 0:
+                    sub_txt = "Sin meta en Plan de Gastos"
+                elif b.category == "SAVINGS":
+                    diff = b.monthly_limit - b.spent_this_month
+                    sub_txt = "Meta cumplida" if diff <= 0 else f"Faltan {format_money(diff, code)} de {format_money(b.monthly_limit, code)}"
+                else:
+                    diff = b.monthly_limit - b.spent_this_month
+                    sub_txt = (
+                        f"Excedido: {format_money(abs(diff), code)}"
+                        if diff < 0
+                        else f"Plan: {format_money(b.monthly_limit, code)} · Libre: {format_money(diff, code)}"
+                    )
+
+                lbl_st = QLabel(sub_txt)
+                lbl_st.setObjectName("subtitle")
+                bl.addWidget(lbl_st)
+
+                row_buckets.addWidget(bcard)
+
+            self.content_layout.addLayout(row_buckets)
+
+            # ── 3. Bottom 2-Column Section: Donut + Cards & Upcoming ────────
+            bottom = QHBoxLayout()
+            bottom.setSpacing(14)
+
+            # Left: Donut + Monthly numbers
+            donut_card = QFrame()
+            donut_card.setObjectName("card")
+            dl = QVBoxLayout(donut_card)
+            dl.setContentsMargins(18, 16, 18, 16)
+            dl.setSpacing(12)
+
+            d_hdr = QHBoxLayout()
+            lbl_d = QLabel("Balance del mes")
+            lbl_d.setObjectName("section_title")
+            d_hdr.addWidget(lbl_d)
+            d_hdr.addStretch()
             btn_plan = QPushButton("Plan de Gastos")
+            btn_plan.setStyleSheet("padding: 4px 10px; font-size: 11px;")
             btn_plan.clicked.connect(lambda: self._go(3))
-            sec_hdr.addWidget(btn_plan)
-            sec_lay.addLayout(sec_hdr)
+            d_hdr.addWidget(btn_plan)
+            dl.addLayout(d_hdr)
 
             b_map = {b.category: b for b in budgets}
             fixed_v = b_map["FIXED"].spent_this_month if "FIXED" in b_map else 0.0
@@ -351,213 +307,136 @@ class DashboardView(QWidget):
             sav_v = b_map["SAVINGS"].spent_this_month if "SAVINGS" in b_map else 0.0
             free_v = max(0.0, salary - (fixed_v + pers_v + sav_v)) if salary > 0 else 0.0
 
-            chart_segments = [
-                ("Gasto Fijo", fixed_v, "#6366f1"),
-                ("Gasto Personal", pers_v, "#f59e0b"),
-                ("Ahorro", sav_v, "#10b981"),
+            segments = [
+                ("Fijo", fixed_v, pal["accent"]),
+                ("Personal", pers_v, pal["amber"]),
+                ("Ahorro", sav_v, pal["green"]),
             ]
             if free_v > 0:
-                chart_segments.append(("Libre", free_v, "#334155"))
+                segments.append(("Libre", free_v, pal["border_strong"]))
 
-            sec_lay.addWidget(AllocationBarChart(chart_segments))
+            used_pct_str = f"{int(round(expenses_month / salary * 100))}%" if salary > 0 else format_money(expenses_month, code)
+            center_sub = "del sueldo" if salary > 0 else "egresos"
 
-            leg_row = QHBoxLayout()
-            leg_row.setSpacing(16)
-            for lbl_name, val, col_hex in chart_segments:
-                dot = QLabel(
-                    f"<span style='color:{col_hex}; font-weight:700;'>■</span> "
-                    f"{lbl_name}: <b>{format_money(val, code)}</b>"
-                )
-                dot.setStyleSheet("font-size: 12px; color: #cbd5e1;")
-                leg_row.addWidget(dot)
-            leg_row.addStretch()
-            sec_lay.addLayout(leg_row)
+            d_body = QHBoxLayout()
+            d_body.setSpacing(18)
+            donut = AnimatedDonutChart(segments, center_title=used_pct_str, center_sub=center_sub, size=144)
+            d_body.addWidget(donut)
 
-            cards_row = QHBoxLayout()
-            cards_row.setSpacing(12)
+            d_stats = QVBoxLayout()
+            d_stats.setSpacing(8)
+            d_stats.addStretch()
+            for lbl_n, val_n, col_n in [
+                ("Ingresos del mes", format_money(income_month, code), pal["green"]),
+                ("Egresos del mes", format_money(expenses_month, code), pal["red"]),
+                ("Cuotas de deudas", f"{format_money(inst_summary.monthly_commitment, code)}/mes", pal["amber"]),
+                ("Deuda pendiente", format_money(inst_summary.total_active_debt, code), pal["muted"]),
+            ]:
+                r_s = QHBoxLayout()
+                l_k = QLabel(lbl_n)
+                l_k.setObjectName("subtitle")
+                l_v = QLabel(val_n)
+                l_v.setStyleSheet(f"font-size: 13px; font-weight: 700; color: {col_n};")
+                r_s.addWidget(l_k)
+                r_s.addStretch()
+                r_s.addWidget(l_v)
+                d_stats.addLayout(r_s)
+            d_stats.addStretch()
+            d_body.addLayout(d_stats, 1)
+            dl.addLayout(d_body)
+            bottom.addWidget(donut_card, 1)
 
-            meta_buckets = {
-                "FIXED": ("Gasto Fijo", "#6366f1", "Gastado"),
-                "PERSONAL": ("Gasto Personal", "#f59e0b", "Gastado"),
-                "SAVINGS": ("Ahorro", "#10b981", "Ahorrado"),
-            }
+            # Right: Cards + Upcoming Payments
+            right_col = QVBoxLayout()
+            right_col.setSpacing(14)
 
-            for b in budgets:
-                title_b, color_b, verb = meta_buckets.get(b.category, (b.category, "#818cf8", "Usado"))
-                bcard = QFrame()
-                bcard.setObjectName("inner_panel")
-                bl = QVBoxLayout(bcard)
-                bl.setContentsMargins(14, 12, 14, 12)
-                bl.setSpacing(8)
+            cards_box = QFrame()
+            cards_box.setObjectName("card")
+            cl = QVBoxLayout(cards_box)
+            cl.setContentsMargins(18, 14, 18, 14)
+            cl.setSpacing(8)
 
-                r_top = QHBoxLayout()
-                lbl_c = QLabel(title_b)
-                lbl_c.setStyleSheet(f"font-weight: 700; font-size: 14px; color: {color_b};")
-                r_top.addWidget(lbl_c)
-                r_top.addStretch()
-                if salary > 0:
-                    lbl_sp = QLabel(f"{b.salary_pct:.0f}%")
-                    lbl_sp.setObjectName("pill_info")
-                    r_top.addWidget(lbl_sp)
-                bl.addLayout(r_top)
-
-                lbl_amt = QLabel(f"{verb}: {format_money(b.spent_this_month, code)}")
-                lbl_amt.setStyleSheet("font-size: 15px; font-weight: 700; color: #ffffff;")
-                bl.addWidget(lbl_amt)
-
-                pbar = QProgressBar()
-                pbar.setRange(0, 100)
-                if b.monthly_limit > 0:
-                    real_pct = int(round(b.month_progress_pct))
-                    pbar.setValue(min(100, real_pct))
-                    pbar.setFormat(f"{real_pct}% de {format_money(b.monthly_limit, code)}")
-                    if b.category != "SAVINGS" and real_pct > 100:
-                        pbar.setStyleSheet("QProgressBar::chunk { background: #ef4444; }")
-                    elif b.category != "SAVINGS" and real_pct >= 85:
-                        pbar.setStyleSheet("QProgressBar::chunk { background: #f59e0b; }")
-                    else:
-                        pbar.setStyleSheet(f"QProgressBar::chunk {{ background: {color_b}; }}")
-                else:
-                    pbar.setValue(0)
-                    pbar.setFormat("Sin meta")
-                bl.addWidget(pbar)
-
-                if b.monthly_limit <= 0:
-                    status_msg = "Sin presupuesto asignado."
-                elif b.category == "SAVINGS":
-                    diff = b.monthly_limit - b.spent_this_month
-                    status_msg = "Meta cumplida." if diff <= 0 else f"Faltan {format_money(diff, code)}."
-                else:
-                    diff = b.monthly_limit - b.spent_this_month
-                    if diff < 0:
-                        status_msg = f"Excedido: {format_money(abs(diff), code)}."
-                    else:
-                        status_msg = f"Disponible: {format_money(diff, code)}."
-
-                lbl_st = QLabel(status_msg)
-                lbl_st.setObjectName("subtitle")
-                bl.addWidget(lbl_st)
-
-                cards_row.addWidget(bcard)
-
-            sec_lay.addLayout(cards_row)
-            self.content_layout.addWidget(sec_box)
-
-            # Bottom 2 Columns
-            bottom_row = QHBoxLayout()
-            bottom_row.setSpacing(14)
-
-            cards_panel = QFrame()
-            cards_panel.setObjectName("card")
-            cp_lay = QVBoxLayout(cards_panel)
-            cp_lay.setContentsMargins(16, 14, 16, 14)
-            cp_lay.setSpacing(8)
-
-            cp_hdr = QHBoxLayout()
-            lbl_cp = QLabel("Saldo por tarjeta")
-            lbl_cp.setObjectName("section_title")
-            cp_hdr.addWidget(lbl_cp)
-            cp_hdr.addStretch()
-            btn_acc = QPushButton("Administrar")
-            btn_acc.clicked.connect(lambda: self._go(5))
-            cp_hdr.addWidget(btn_acc)
-            cp_lay.addLayout(cp_hdr)
+            c_hdr = QHBoxLayout()
+            lbl_c = QLabel("Tarjetas")
+            lbl_c.setObjectName("section_title")
+            c_hdr.addWidget(lbl_c)
+            c_hdr.addStretch()
+            btn_c = QPushButton("Administrar")
+            btn_c.setStyleSheet("padding: 4px 10px; font-size: 11px;")
+            btn_c.clicked.connect(lambda: self._go(5))
+            c_hdr.addWidget(btn_c)
+            cl.addLayout(c_hdr)
 
             if not accounts:
-                lbl_empty = QLabel("Sin tarjetas registradas.")
-                lbl_empty.setObjectName("subtitle")
-                cp_lay.addWidget(lbl_empty)
+                l_e = QLabel("Sin tarjetas registradas.")
+                l_e.setObjectName("subtitle")
+                cl.addWidget(l_e)
             else:
-                for acc in accounts[:8]:
-                    row_f = QFrame()
-                    row_f.setObjectName("inner_panel")
-                    rl = QHBoxLayout(row_f)
+                for acc in accounts[:4]:
+                    rf = QFrame()
+                    rf.setObjectName("inner_panel")
+                    rl = QHBoxLayout(rf)
                     rl.setContentsMargins(12, 8, 12, 8)
-                    sub_parts = [get_account_type_label(acc.type)]
-                    if acc.institution:
-                        sub_parts.append(acc.institution)
-                    if acc.last4:
-                        sub_parts.append(f"•••• {acc.last4}")
-                    l_name = QLabel(
-                        f"<b>{acc.name}</b><br>"
-                        f"<span style='color:#94a3b8; font-size:11px;'>{' · '.join(sub_parts)}</span>"
-                    )
-                    rl.addWidget(l_name)
+                    rl.addWidget(QLabel(f"<b>{acc.name}</b> <span style='color:{pal['muted']}; font-size:11px;'>({get_account_type_label(acc.type)})</span>"))
                     rl.addStretch()
-                    bal_col = "#4ade80" if acc.current_balance >= 0 else "#f87171"
-                    l_bal = QLabel(format_money(acc.current_balance, code))
-                    l_bal.setStyleSheet(f"font-size: 14px; font-weight: 700; color: {bal_col};")
-                    rl.addWidget(l_bal)
-                    cp_lay.addWidget(row_f)
+                    bcol = pal["green"] if acc.current_balance >= 0 else pal["red"]
+                    lb = QLabel(format_money(acc.current_balance, code))
+                    lb.setStyleSheet(f"font-weight: 700; color: {bcol};")
+                    rl.addWidget(lb)
+                    cl.addWidget(rf)
+            right_col.addWidget(cards_box)
 
-            cp_lay.addStretch()
-            bottom_row.addWidget(cards_panel, 1)
+            up_box = QFrame()
+            up_box.setObjectName("card")
+            ul = QVBoxLayout(up_box)
+            ul.setContentsMargins(18, 14, 18, 14)
+            ul.setSpacing(8)
 
-            up_panel = QFrame()
-            up_panel.setObjectName("card")
-            up_lay = QVBoxLayout(up_panel)
-            up_lay.setContentsMargins(16, 14, 16, 14)
-            up_lay.setSpacing(8)
-
-            up_hdr = QHBoxLayout()
-            lbl_up = QLabel("Próximos pagos")
-            lbl_up.setObjectName("section_title")
-            up_hdr.addWidget(lbl_up)
-            up_hdr.addStretch()
-            btn_debts = QPushButton("Ver Deudas")
-            btn_debts.clicked.connect(lambda: self._go(4))
-            up_hdr.addWidget(btn_debts)
-            up_lay.addLayout(up_hdr)
+            u_hdr = QHBoxLayout()
+            lbl_u = QLabel("Próximos pagos")
+            lbl_u.setObjectName("section_title")
+            u_hdr.addWidget(lbl_u)
+            u_hdr.addStretch()
+            btn_u = QPushButton("Deudas")
+            btn_u.setStyleSheet("padding: 4px 10px; font-size: 11px;")
+            btn_u.clicked.connect(lambda: self._go(4))
+            u_hdr.addWidget(btn_u)
+            ul.addLayout(u_hdr)
 
             mkey = current_month_key(today)
             upcoming: list[tuple[int, str, str, float]] = []
-
             for p in planned_items:
                 if p.last_paid_month == mkey:
                     continue
-                day_num = p.due_day or (p.due_date.day if p.due_date else 32)
-                when = f"Día {p.due_day}" if p.due_day else (str(p.due_date) if p.due_date else "Sin fecha")
-                upcoming.append((day_num, p.name, when, p.estimated_amount))
-
+                dnum = p.due_day or (p.due_date.day if p.due_date else 32)
+                when = f"Día {p.due_day}" if p.due_day else (p.due_date.strftime("%d/%m") if p.due_date else "Sin fecha")
+                upcoming.append((dnum, p.name, when, p.estimated_amount))
             for d in active_debts:
-                day_num = d["payment_day"] or (d["next_due_date"].day if d["next_due_date"] else 32)
-                when = (
-                    d["next_due_date"].strftime("%d/%m/%Y")
-                    if d["next_due_date"]
-                    else (f"Día {d['payment_day']}" if d["payment_day"] else "Sin fecha")
-                )
-                upcoming.append(
-                    (
-                        day_num,
-                        f"{d['description']} ({d['paid_installments']}/{d['total_installments']})",
-                        when,
-                        d["installment_amount"],
-                    )
-                )
-
+                dnum = d["payment_day"] or (d["next_due_date"].day if d["next_due_date"] else 32)
+                when = d["next_due_date"].strftime("%d/%m") if d["next_due_date"] else (f"Día {d['payment_day']}" if d["payment_day"] else "Sin fecha")
+                upcoming.append((dnum, f"{d['description']} ({d['paid_installments']}/{d['total_installments']})", when, d["installment_amount"]))
             upcoming.sort(key=lambda x: x[0])
 
             if not upcoming:
-                lbl_no_up = QLabel("Sin pagos pendientes este mes.")
-                lbl_no_up.setObjectName("subtitle")
-                up_lay.addWidget(lbl_no_up)
+                l_nu = QLabel("Sin pagos pendientes este mes.")
+                l_nu.setObjectName("subtitle")
+                ul.addWidget(l_nu)
             else:
-                for _, label_u, when_u, amt_u in upcoming[:8]:
-                    row_u = QFrame()
-                    row_u.setObjectName("inner_panel")
-                    ru = QHBoxLayout(row_u)
-                    ru.setContentsMargins(12, 8, 12, 8)
-                    ru.addWidget(QLabel(f"<b>{label_u}</b><br><span style='color:#94a3b8; font-size:11px;'>{when_u}</span>"))
-                    ru.addStretch()
-                    l_uamt = QLabel(format_money(amt_u, code))
-                    l_uamt.setStyleSheet("font-weight: 700; color: #fbbf24;")
-                    ru.addWidget(l_uamt)
-                    up_lay.addWidget(row_u)
+                for _, name_u, when_u, amt_u in upcoming[:4]:
+                    ru = QFrame()
+                    ru.setObjectName("inner_panel")
+                    rul = QHBoxLayout(ru)
+                    rul.setContentsMargins(12, 7, 12, 7)
+                    rul.addWidget(QLabel(f"<b>{name_u}</b> <span style='color:{pal['muted']}; font-size:11px;'>· {when_u}</span>"))
+                    rul.addStretch()
+                    la = QLabel(format_money(amt_u, code))
+                    la.setStyleSheet(f"font-weight: 700; color: {pal['amber']};")
+                    rul.addWidget(la)
+                    ul.addWidget(ru)
+            right_col.addWidget(up_box)
 
-            up_lay.addStretch()
-            bottom_row.addWidget(up_panel, 1)
-
-            self.content_layout.addLayout(bottom_row)
+            bottom.addLayout(right_col, 1)
+            self.content_layout.addLayout(bottom)
             self.content_layout.addStretch()
         finally:
             db.close()

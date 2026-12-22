@@ -1,6 +1,9 @@
 """
-Security utilities: password hashing and JWT token management.
+Security utilities: password/PIN hashing, Windows DPAPI data protection, and JWT helpers.
 """
+import ctypes
+from ctypes import wintypes
+import sys
 import bcrypt
 from datetime import datetime, timedelta, timezone
 
@@ -10,6 +13,72 @@ from sqlalchemy.orm import Session
 from core.config import settings
 from core.exceptions import HTTPException, status
 from db.database import get_db
+
+
+# ---------------------------------------------------------------------------
+# Windows DPAPI Protection (binds local secrets to the current Windows user)
+# ---------------------------------------------------------------------------
+class _DATA_BLOB(ctypes.Structure):
+    _fields_ = [("cbData", wintypes.DWORD), ("pbData", ctypes.POINTER(ctypes.c_char))]
+
+
+def dpapi_protect(raw: bytes) -> bytes:
+    """Encrypt bytes using Windows DPAPI (current Windows user). Falls back on non-Windows."""
+    if sys.platform != "win32" or not raw:
+        return raw
+    try:
+        crypt32 = ctypes.windll.crypt32
+        kernel32 = ctypes.windll.kernel32
+        buf = ctypes.create_string_buffer(raw, len(raw))
+        in_blob = _DATA_BLOB(len(raw), ctypes.cast(buf, ctypes.POINTER(ctypes.c_char)))
+        out_blob = _DATA_BLOB()
+        # 0x1 = CRYPTPROTECT_UI_FORBIDDEN
+        ok = crypt32.CryptProtectData(
+            ctypes.byref(in_blob),
+            "GestorPresupuestarioKey",
+            None,
+            None,
+            None,
+            0x1,
+            ctypes.byref(out_blob),
+        )
+        if not ok:
+            return raw
+        try:
+            return ctypes.string_at(out_blob.pbData, out_blob.cbData)
+        finally:
+            kernel32.LocalFree(out_blob.pbData)
+    except Exception:
+        return raw
+
+
+def dpapi_unprotect(protected: bytes) -> bytes:
+    """Decrypt bytes previously protected with Windows DPAPI."""
+    if sys.platform != "win32" or not protected:
+        return protected
+    try:
+        crypt32 = ctypes.windll.crypt32
+        kernel32 = ctypes.windll.kernel32
+        buf = ctypes.create_string_buffer(protected, len(protected))
+        in_blob = _DATA_BLOB(len(protected), ctypes.cast(buf, ctypes.POINTER(ctypes.c_char)))
+        out_blob = _DATA_BLOB()
+        ok = crypt32.CryptUnprotectData(
+            ctypes.byref(in_blob),
+            None,
+            None,
+            None,
+            None,
+            0x1,
+            ctypes.byref(out_blob),
+        )
+        if not ok:
+            raise ValueError("No se pudo descifrar la llave local con Windows DPAPI.")
+        try:
+            return ctypes.string_at(out_blob.pbData, out_blob.cbData)
+        finally:
+            kernel32.LocalFree(out_blob.pbData)
+    except Exception:
+        raise
 
 # ---------------------------------------------------------------------------
 # Password hashing

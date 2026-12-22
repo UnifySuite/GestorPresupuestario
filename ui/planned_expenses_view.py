@@ -1,11 +1,14 @@
 """
-Planned Expenses & Monthly Salary View (PyQt6).
+Planned Expenses & Monthly Salary View — Structure 5.
+Top salary card + segmented pill switcher (Gastos Fijos / Gastos Personales / Ahorro)
++ clean row-cards with 1-click Pagado/Pendiente toggle.
 """
 from datetime import date
 from typing import Callable
 
-from PyQt6.QtCore import QDate
+from PyQt6.QtCore import QDate, Qt
 from PyQt6.QtWidgets import (
+    QButtonGroup,
     QCheckBox,
     QComboBox,
     QDateEdit,
@@ -13,15 +16,13 @@ from PyQt6.QtWidgets import (
     QDoubleSpinBox,
     QFrame,
     QHBoxLayout,
-    QHeaderView,
     QLabel,
     QLineEdit,
     QMessageBox,
     QPushButton,
+    QScrollArea,
+    QSizePolicy,
     QSpinBox,
-    QTabWidget,
-    QTableWidget,
-    QTableWidgetItem,
     QVBoxLayout,
     QWidget,
 )
@@ -32,6 +33,7 @@ from models.models import Account, PlannedExpense, User
 from schemas.schemas import PlannedExpenseCreate, PlannedExpenseUpdate
 from services import account_service, auth_service, planned_expense_service
 from services.category_service import BUDGET_GROUP_LABELS
+from ui.styles import get_palette
 
 
 class PlannedExpenseDialog(QDialog):
@@ -177,42 +179,39 @@ class PlannedExpenseDialog(QDialog):
 
 
 class PlannedExpensesView(QWidget):
-    def __init__(self, user: User, on_user_updated: Callable | None = None, parent=None):
+    def __init__(
+        self,
+        user: User,
+        on_user_updated: Callable | None = None,
+        notify_cb: Callable[[str], None] | None = None,
+        parent=None,
+    ):
         super().__init__(parent)
         self.user = user
         self.on_user_updated = on_user_updated
+        self.notify_cb = notify_cb
+        self._active_group = "FIXED"
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(24, 20, 24, 20)
+        layout.setContentsMargins(2, 4, 2, 0)
         layout.setSpacing(14)
 
-        h_head = QHBoxLayout()
-        v_t = QVBoxLayout()
-        lbl_head = QLabel("Plan de Gastos")
-        lbl_head.setObjectName("title")
-        lbl_sub = QLabel("Sueldo mensual y gastos planificados.")
-        lbl_sub.setObjectName("subtitle")
-        v_t.addWidget(lbl_head)
-        v_t.addWidget(lbl_sub)
-        h_head.addLayout(v_t)
-        h_head.addStretch()
-
-        btn_add = QPushButton("+ Agregar")
-        btn_add.setObjectName("btn_primary")
-        btn_add.clicked.connect(self._handle_add)
-        h_head.addWidget(btn_add)
-        layout.addLayout(h_head)
-
+        # Top Salary Hero Card
         sal_card = QFrame()
         sal_card.setObjectName("hero_card")
         sal_lay = QHBoxLayout(sal_card)
-        sal_lay.setContentsMargins(18, 12, 18, 12)
+        sal_lay.setContentsMargins(20, 16, 20, 16)
         sal_lay.setSpacing(14)
 
-        l_stitle = QLabel("Sueldo / Ganancia Mensual")
-        l_stitle.setStyleSheet("font-size: 14px; font-weight: 700; color: #ffffff;")
-        sal_lay.addWidget(l_stitle)
-        sal_lay.addStretch()
+        sal_left = QVBoxLayout()
+        sal_left.setSpacing(3)
+        l_cap = QLabel("SUELDO / GANANCIA MENSUAL")
+        l_cap.setObjectName("metric_lbl")
+        self.lbl_sal_summary = QLabel("Total planificado: $0")
+        self.lbl_sal_summary.setObjectName("subtitle")
+        sal_left.addWidget(l_cap)
+        sal_left.addWidget(self.lbl_sal_summary)
+        sal_lay.addLayout(sal_left, 1)
 
         self.spn_salary = QDoubleSpinBox()
         self.spn_salary.setRange(0, 500_000_000)
@@ -222,72 +221,70 @@ class PlannedExpensesView(QWidget):
         self.spn_salary.setFixedWidth(180)
         sal_lay.addWidget(self.spn_salary)
 
-        btn_save_sal = QPushButton("Guardar Sueldo")
-        btn_save_sal.setObjectName("btn_success")
+        btn_save_sal = QPushButton("Guardar sueldo")
+        btn_save_sal.setObjectName("btn_primary")
         btn_save_sal.clicked.connect(self._save_salary)
         sal_lay.addWidget(btn_save_sal)
         layout.addWidget(sal_card)
 
-        self.h_kpis = QHBoxLayout()
-        self.h_kpis.setSpacing(12)
-        layout.addLayout(self.h_kpis)
+        # Segmented Group Switcher + Add Button
+        ctrl_row = QHBoxLayout()
+        seg_bar = QFrame()
+        seg_bar.setObjectName("seg_bar")
+        seg_lay = QHBoxLayout(seg_bar)
+        seg_lay.setContentsMargins(4, 4, 4, 4)
+        seg_lay.setSpacing(3)
 
-        self.tabs = QTabWidget()
-        self.tables: dict[str, QTableWidget] = {}
-        tab_defs = [
+        self._seg_group = QButtonGroup(self)
+        self._seg_buttons: dict[str, QPushButton] = {}
+        for gcode, label in [
             ("FIXED", "Gastos Fijos"),
             ("PERSONAL", "Gastos Personales"),
             ("SAVINGS", "Ahorro"),
-            ("ALL", "Todos"),
-        ]
-        for key, label in tab_defs:
-            tbl = self._build_table()
-            self.tables[key] = tbl
-            self.tabs.addTab(tbl, label)
-        layout.addWidget(self.tabs, 1)
+        ]:
+            b = QPushButton(label)
+            b.setObjectName("seg_btn")
+            b.setCheckable(True)
+            b.setChecked(gcode == self._active_group)
+            b.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            b.clicked.connect(lambda _, g=gcode: self._set_group(g))
+            self._seg_group.addButton(b)
+            seg_lay.addWidget(b)
+            self._seg_buttons[gcode] = b
+
+        ctrl_row.addWidget(seg_bar)
+        ctrl_row.addStretch()
+
+        btn_add = QPushButton("+ Agregar")
+        btn_add.setObjectName("btn_primary")
+        btn_add.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        btn_add.clicked.connect(self._handle_add)
+        ctrl_row.addWidget(btn_add)
+        layout.addLayout(ctrl_row)
+
+        # Scrollable Row-Cards
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.list_widget = QWidget()
+        self.list_layout = QVBoxLayout(self.list_widget)
+        self.list_layout.setContentsMargins(0, 2, 4, 12)
+        self.list_layout.setSpacing(10)
+        scroll.setWidget(self.list_widget)
+        layout.addWidget(scroll, 1)
 
         self.refresh()
 
-    def _build_table(self) -> QTableWidget:
-        tbl = QTableWidget()
-        tbl.setColumnCount(7)
-        tbl.setHorizontalHeaderLabels([
-            "Nombre",
-            "Bloque",
-            "Monto",
-            "Fecha de pago",
-            "Tarjeta",
-            "Estado",
-            "Acciones",
-        ])
-        tbl.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
-        tbl.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        tbl.verticalHeader().setVisible(False)
-        tbl.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
-        tbl.setAlternatingRowColors(True)
-        return tbl
+    def _set_group(self, g: str):
+        self._active_group = g
+        self.refresh()
 
-    def _clear_kpis(self):
-        while self.h_kpis.count():
-            item = self.h_kpis.takeAt(0)
+    def _clear_list(self):
+        while self.list_layout.count():
+            item = self.list_layout.takeAt(0)
             if item.widget():
                 item.widget().deleteLater()
-
-    def _make_kpi(self, title: str, val: str, sub: str, color: str) -> QFrame:
-        f = QFrame()
-        f.setObjectName("card")
-        vl = QVBoxLayout(f)
-        vl.setContentsMargins(14, 10, 14, 10)
-        l1 = QLabel(title)
-        l1.setObjectName("metric_lbl")
-        l2 = QLabel(val)
-        l2.setStyleSheet(f"font-size: 19px; font-weight: 700; color: {color};")
-        l3 = QLabel(sub)
-        l3.setObjectName("subtitle")
-        vl.addWidget(l1)
-        vl.addWidget(l2)
-        vl.addWidget(l3)
-        return f
 
     def _save_salary(self):
         db = SessionLocal()
@@ -299,11 +296,14 @@ class PlannedExpensesView(QWidget):
             db.close()
         if self.on_user_updated:
             self.on_user_updated()
+        if self.notify_cb:
+            self.notify_cb("Sueldo mensual actualizado")
         self.refresh()
-        QMessageBox.information(self, "Guardado", "Sueldo mensual actualizado.")
 
     def refresh(self):
-        self._clear_kpis()
+        self._clear_list()
+        pal = get_palette()
+
         db = SessionLocal()
         try:
             fresh_user = auth_service.get_user_by_id(db, self.user.id)
@@ -319,79 +319,89 @@ class PlannedExpensesView(QWidget):
             totals = planned_expense_service.get_planned_totals(db, self.user.id)
             mkey = planned_expense_service.current_month_key()
 
-            def _pct(amount: float) -> str:
-                if salary <= 0:
-                    return "Sin sueldo definido"
-                return f"{(amount / salary * 100):.1f}%"
-
-            self.h_kpis.addWidget(self._make_kpi("GASTOS FIJOS", format_money(totals["FIXED"], code), _pct(totals["FIXED"]), "#818cf8"))
-            self.h_kpis.addWidget(self._make_kpi("GASTOS PERSONALES", format_money(totals["PERSONAL"], code), _pct(totals["PERSONAL"]), "#fbbf24"))
-            self.h_kpis.addWidget(self._make_kpi("AHORRO", format_money(totals["SAVINGS"], code), _pct(totals["SAVINGS"]), "#4ade80"))
-
-            free_margin = salary - totals["TOTAL"] if salary > 0 else 0.0
-            free_color = "#38bdf8" if free_margin >= 0 else "#f87171"
-            free_sub = "Sin asignar" if (salary > 0 and free_margin >= 0) else ("Excede sueldo" if salary > 0 else "Total")
-            self.h_kpis.addWidget(
-                self._make_kpi(
-                    "MARGEN LIBRE" if salary > 0 else "TOTAL",
-                    format_money(free_margin if salary > 0 else totals["TOTAL"], code),
-                    free_sub,
-                    free_color,
+            free_margin = salary - totals["TOTAL"]
+            if salary > 0:
+                m_col = pal["accent"] if free_margin >= 0 else pal["red"]
+                self.lbl_sal_summary.setText(
+                    f"Planificado: <b>{format_money(totals['TOTAL'], code)}</b>  ·  "
+                    f"Margen libre: <b style='color:{m_col}'>{format_money(free_margin, code)}</b>"
                 )
-            )
+            else:
+                self.lbl_sal_summary.setText(f"Planificado: <b>{format_money(totals['TOTAL'], code)}</b>")
 
-            for key, tbl in self.tables.items():
-                filtered = items if key == "ALL" else [i for i in items if i.group == key]
-                tbl.setRowCount(len(filtered))
-                for row, item in enumerate(filtered):
-                    tbl.setRowHeight(row, 44)
-                    title_txt = item.name if not item.notes else f"{item.name} ({item.notes})"
-                    tbl.setItem(row, 0, QTableWidgetItem(title_txt))
-                    tbl.setItem(row, 1, QTableWidgetItem(BUDGET_GROUP_LABELS.get(item.group, item.group)))
-                    tbl.setItem(row, 2, QTableWidgetItem(format_money(item.estimated_amount, code)))
+            self._seg_buttons["FIXED"].setText(f"Fijos ({format_money(totals['FIXED'], code)})")
+            self._seg_buttons["PERSONAL"].setText(f"Personales ({format_money(totals['PERSONAL'], code)})")
+            self._seg_buttons["SAVINGS"].setText(f"Ahorro ({format_money(totals['SAVINGS'], code)})")
 
+            filtered = [i for i in items if i.group == self._active_group]
+            if not filtered:
+                empty = QFrame()
+                empty.setObjectName("card")
+                el = QVBoxLayout(empty)
+                el.setContentsMargins(24, 34, 24, 34)
+                lbl = QLabel(f"Sin elementos en {BUDGET_GROUP_LABELS[self._active_group]}.")
+                lbl.setObjectName("subtitle")
+                lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                el.addWidget(lbl)
+                self.list_layout.addWidget(empty)
+            else:
+                for item in filtered:
+                    rc = QFrame()
+                    rc.setObjectName("card")
+                    rl = QHBoxLayout(rc)
+                    rl.setContentsMargins(18, 14, 18, 14)
+                    rl.setSpacing(12)
+
+                    left = QVBoxLayout()
+                    left.setSpacing(3)
+                    l_name = QLabel(f"<b>{item.name}</b>")
+                    l_name.setStyleSheet("font-size: 15px;")
+                    left.addWidget(l_name)
+
+                    parts = []
                     if item.due_day:
-                        when_txt = f"Día {item.due_day}"
+                        parts.append(f"Pago día {item.due_day}")
                     elif item.due_date:
-                        when_txt = item.due_date.strftime("%d/%m/%Y")
+                        parts.append(item.due_date.strftime("%d/%m/%Y"))
                     else:
-                        when_txt = "—"
-                    tbl.setItem(row, 3, QTableWidgetItem(when_txt))
-                    tbl.setItem(row, 4, QTableWidgetItem(item.account.name if item.account else "—"))
+                        parts.append("Sin fecha fija")
+                    if item.account:
+                        parts.append(item.account.name)
+                    if item.notes:
+                        parts.append(item.notes)
+                    l_sub = QLabel(" · ".join(parts))
+                    l_sub.setObjectName("subtitle")
+                    left.addWidget(l_sub)
+                    rl.addLayout(left, 1)
+
+                    l_amt = QLabel(format_money(item.estimated_amount, code))
+                    l_amt.setStyleSheet("font-size: 16px; font-weight: 800;")
+                    rl.addWidget(l_amt)
 
                     is_paid = item.last_paid_month == mkey
-                    w_st = QWidget()
-                    hs = QHBoxLayout(w_st)
-                    hs.setContentsMargins(4, 2, 4, 2)
+                    item_id = item.id
                     btn_paid = QPushButton("Pagado" if is_paid else "Pendiente")
                     btn_paid.setObjectName("btn_success" if is_paid else "btn_warning")
-                    btn_paid.setStyleSheet("padding: 3px 10px; font-size: 11px;")
-                    item_id = item.id
+                    btn_paid.setStyleSheet("padding: 5px 12px; font-size: 11px;")
                     btn_paid.clicked.connect(lambda _, pid=item_id: self._toggle_paid(pid))
-                    hs.addWidget(btn_paid)
-                    tbl.setCellWidget(row, 5, w_st)
+                    rl.addWidget(btn_paid)
 
-                    w_act = QWidget()
-                    ha = QHBoxLayout(w_act)
-                    ha.setContentsMargins(4, 2, 4, 2)
-                    ha.setSpacing(6)
                     btn_ed = QPushButton("Editar")
-                    btn_ed.setStyleSheet("padding: 4px 8px; font-size: 11px;")
+                    btn_ed.setStyleSheet("padding: 5px 10px; font-size: 11px;")
                     btn_ed.clicked.connect(lambda _, pid=item_id: self._handle_edit(pid))
-                    ha.addWidget(btn_ed)
+                    rl.addWidget(btn_ed)
 
-                    btn_del = QPushButton("Eliminar")
+                    btn_del = QPushButton("Quitar")
                     btn_del.setObjectName("btn_danger")
-                    btn_del.setStyleSheet("padding: 4px 8px; font-size: 11px;")
+                    btn_del.setStyleSheet("padding: 5px 10px; font-size: 11px;")
                     btn_del.clicked.connect(lambda _, pid=item_id: self._handle_delete(pid))
-                    ha.addWidget(btn_del)
-                    tbl.setCellWidget(row, 6, w_act)
+                    rl.addWidget(btn_del)
+
+                    self.list_layout.addWidget(rc)
+
+            self.list_layout.addStretch()
         finally:
             db.close()
-
-    def _current_tab_group(self) -> str:
-        idx = self.tabs.currentIndex()
-        return ("FIXED", "PERSONAL", "SAVINGS", "FIXED")[min(idx, 3)]
 
     def _handle_add(self):
         db = SessionLocal()
@@ -400,7 +410,7 @@ class PlannedExpensesView(QWidget):
         finally:
             db.close()
 
-        dlg = PlannedExpenseDialog(accounts, default_group=self._current_tab_group(), parent=self)
+        dlg = PlannedExpenseDialog(accounts, default_group=self._active_group, parent=self)
         if dlg.exec() == QDialog.DialogCode.Accepted:
             data = dlg.get_data()
             db = SessionLocal()
@@ -410,6 +420,8 @@ class PlannedExpensesView(QWidget):
                 QMessageBox.critical(self, "Error", str(e))
             finally:
                 db.close()
+            if self.notify_cb:
+                self.notify_cb("Agregado al plan")
             self.refresh()
 
     def _handle_edit(self, item_id: int):
@@ -433,6 +445,8 @@ class PlannedExpensesView(QWidget):
                 QMessageBox.critical(self, "Error", str(e))
             finally:
                 db.close()
+            if self.notify_cb:
+                self.notify_cb("Gasto actualizado")
             self.refresh()
 
     def _toggle_paid(self, item_id: int):
@@ -445,9 +459,7 @@ class PlannedExpensesView(QWidget):
 
     def _handle_delete(self, item_id: int):
         reply = QMessageBox.question(
-            self,
-            "Eliminar",
-            "¿Eliminar este gasto?",
+            self, "Eliminar", "¿Eliminar este gasto?",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
         )
         if reply == QMessageBox.StandardButton.Yes:
@@ -456,4 +468,6 @@ class PlannedExpensesView(QWidget):
                 planned_expense_service.delete_planned_expense(db, self.user.id, item_id)
             finally:
                 db.close()
+            if self.notify_cb:
+                self.notify_cb("Eliminado del plan")
             self.refresh()
